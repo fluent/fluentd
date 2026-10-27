@@ -360,8 +360,13 @@ module EventLoopCompat
 
     def defer(command)
       @commands << command
-      notify
-      @selector.wakeup if @selector && !on_loop_thread?
+      # The selector returns to run() after callbacks on its own thread,
+      # where process_commands runs before the next select. Only another
+      # thread needs to wake a blocked selector.
+      unless on_loop_thread?
+        notify
+        @selector.wakeup if @selector
+      end
     end
 
     # The self-pipe write is the reliable notification: it persists
