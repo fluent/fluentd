@@ -1622,8 +1622,9 @@ EOL
         heartbeat_type none
         require_ack_response true
         ack_response_timeout 1s
-        # Windows takes seconds to refuse a connection to a closed port.
-        connect_timeout 1s
+        # Windows takes about 2 seconds to refuse a connection to a closed port, and one
+        # flush tries the only node several times.
+        connect_timeout 0.2
         <server>
           host #{TARGET_HOST}
           port #{unused_port(protocol: :tcp)}
@@ -1706,8 +1707,9 @@ EOL
         heartbeat_type none
         require_ack_response true
         ack_response_timeout 60s
-        # Windows takes seconds to refuse a connection to a closed port.
-        connect_timeout 1s
+        # Windows takes about 2 seconds to refuse a connection to a closed port, and one
+        # flush tries the only node several times.
+        connect_timeout 0.2
         <server>
           host #{TARGET_HOST}
           port #{primary_port}

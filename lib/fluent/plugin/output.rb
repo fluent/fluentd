@@ -173,7 +173,7 @@ module Fluent
 
       # Internal states
       FlushThreadState = Struct.new(:thread, :next_clock, :mutex, :cond_var)
-      DequeuedChunkInfo = Struct.new(:chunk_id, :time, :timeout) do
+      DequeuedChunkInfo = Struct.new(:chunk_id, :time, :timeout, :secondary_retry) do
         def expired?
           time + timeout < Time.now
         end
@@ -253,14 +253,12 @@ module Fluent
 
         singleton_class.module_eval do
           define_method(:commit_write){ |chunk_id| @primary_instance.commit_write(chunk_id, delayed: delayed_commit, secondary: true) }
-          # A secondary runs while the primary is already retrying, and only the retry limit
-          # ends that phase if the secondary never succeeds. So a rollback from the secondary
-          # updates the retry state even when the plugin passes update_retry: false, but then
-          # it does not start a new retry once the previous one has ended.
           define_method(:rollback_write) do |chunk_id, update_retry: true|
-            rolled_back = @primary_instance.rollback_write(chunk_id, update_retry: update_retry)
-            @primary_instance.update_retry_state(chunk_id, false, create_retry: false) if rolled_back && !update_retry
-            rolled_back
+            if update_retry
+              @primary_instance.rollback_write(chunk_id, update_retry: true)
+            else
+              @primary_instance.rollback_write_from_secondary(chunk_id)
+            end
           end
         end
       end
@@ -1204,6 +1202,22 @@ module Fluent
         end
       end
 
+      # A secondary runs while the primary is already retrying, and only the retry limit
+      # ends that phase if the secondary never succeeds. So a rollback from the secondary
+      # updates the retry state even when the plugin passes update_retry: false. It steps
+      # only the retry that was active when the chunk was sent through the secondary, and
+      # nothing once that retry has ended, so a late rollback does not step a newer retry.
+      def rollback_write_from_secondary(chunk_id)
+        info = @dequeued_chunks_mutex.synchronize do
+          @dequeued_chunks.find{ |i| i.chunk_id == chunk_id }
+        end
+        rolled_back = rollback_write(chunk_id, update_retry: false)
+        if rolled_back && info&.secondary_retry
+          update_retry_state(chunk_id, true, expected_retry: info.secondary_retry)
+        end
+        rolled_back
+      end
+
       def try_rollback_write
         @dequeued_chunks_mutex.synchronize do
           while @dequeued_chunks.first&.expired?
@@ -1253,7 +1267,10 @@ module Fluent
 
         output = self
         using_secondary = false
-        if @retry_mutex.synchronize{ @retry && @retry.secondary? }
+        # Keep the retry chosen here, not @retry when the send is recorded, because another
+        # flush thread can end this retry and start a new one in between.
+        secondary_retry = @retry_mutex.synchronize{ @retry if @retry && @retry.secondary? }
+        if secondary_retry
           output = @secondary
           using_secondary = true
         end
@@ -1271,7 +1288,7 @@ module Fluent
             @write_secondary_count_metrics.inc if using_secondary
             @dequeued_chunks_mutex.synchronize do
               # delayed_commit_timeout for secondary is configured in <buffer> of primary (<secondary> don't get <buffer>)
-              @dequeued_chunks << DequeuedChunkInfo.new(chunk.unique_id, Time.now, self.delayed_commit_timeout)
+              @dequeued_chunks << DequeuedChunkInfo.new(chunk.unique_id, Time.now, self.delayed_commit_timeout, secondary_retry)
             end
 
             output.try_write(chunk)
@@ -1373,9 +1390,9 @@ module Fluent
         end
       end
 
-      def update_retry_state(chunk_id, using_secondary, error = nil, create_retry: true)
+      def update_retry_state(chunk_id, using_secondary, error = nil, expected_retry: nil)
         @retry_mutex.synchronize do
-          return if !@retry && !create_retry
+          return if expected_retry && !expected_retry.equal?(@retry)
 
           @num_errors_metrics.inc
           chunk_id_hex = dump_unique_id_hex(chunk_id)
