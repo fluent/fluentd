@@ -99,7 +99,7 @@ class ConnectionManager < Test::Unit::TestCase
         end
       end
 
-      test 'closes the socket without waiting for ack when the send times out' do
+      test 'closes the socket and disables the node without waiting for ack when the send times out' do
         sock = 'sock'
         cm = Fluent::Plugin::ForwardOutput::ConnectionManager.new(
           log: $log,
@@ -112,7 +112,9 @@ class ConnectionManager < Test::Unit::TestCase
           socket_cache: nil,
         )
 
+        node = mock('node').disable!.once.subject
         ack = mock('ack').enqueue(anything, anything).never.subject
+        stub(ack).node { node }
         assert_raise(Fluent::Plugin::ForwardOutput::SendTimeoutError) do
           cm.connect(host: 'host', port: 1234, hostname: 'hostname', ack: ack) do |_sock, _ri|
             raise Fluent::Plugin::ForwardOutput::SendTimeoutError

@@ -852,6 +852,41 @@ EOL
     server&.close
   end
 
+  test 'send_timeout disables the node with require_ack_response' do
+    server = TCPServer.new(TARGET_HOST, 0)
+    socks = []
+    server_thread = Thread.new do
+      loop { socks << server.accept }
+    end
+
+    @d = d = create_driver(%[
+      send_timeout 1s
+      require_ack_response true
+      <server>
+        host #{TARGET_HOST}
+        port #{server.local_address.ip_port}
+      </server>
+    ])
+    node = d.instance.nodes.first
+
+    chunk = Fluent::Plugin::Buffer::MemoryChunk.new(Fluent::Plugin::Buffer::Metadata.new(nil, nil, nil))
+    chunk.append(['x' * 1024 * 1024] * 32)
+    chunk.commit
+
+    d.run(shutdown: false, timeout: 20) do
+      assert_true(node.available?)
+      assert_raise(Fluent::Plugin::ForwardOutput::SendTimeoutError) do
+        node.send_data('test', chunk)
+      end
+      assert_false(node.available?)
+    end
+  ensure
+    chunk&.purge
+    server_thread&.kill
+    socks&.each(&:close)
+    server&.close
+  end
+
   data(
     'tcp' => '',
     'tls' => TLS_CLIENT_CONFIG,
