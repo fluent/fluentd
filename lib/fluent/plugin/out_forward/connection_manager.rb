@@ -56,7 +56,8 @@ module Fluent::Plugin
           yield(socket, request_info)
         rescue SendTimeoutError
           # The server is not reading but keeps the connection, so the ack check would close the socket and
-          # disable the node only after ack_response_timeout. Disable the node now, as after other failed sends.
+          # disable the node only after ack_response_timeout. With TLS 1.3, the wait can also block the ACK thread.
+          # Disable the node now, as after other failed sends.
           ack.node.disable! if ack
           ack = nil
           raise
