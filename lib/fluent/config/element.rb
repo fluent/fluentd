@@ -286,13 +286,18 @@ module Fluent
         return [] if @corresponding_proxies.empty?
 
         param_key = key.to_s.to_sym
-        params = @corresponding_proxies.flat_map { |proxy|
-          proxy.params.filter_map { |name, (_block, opts)|
-            [proxy, name, opts] if name == param_key || opts[:alias] == param_key
+        params = []
+        @corresponding_proxies.each { |proxy|
+          _block, opts = proxy.params[param_key]
+          params << [proxy, param_key, opts] if opts
+        }
+        @corresponding_proxies.each { |proxy|
+          proxy.param_names_with_alias(param_key).each { |name|
+            _block, opts = proxy.params[name]
+            params << [proxy, name, opts] if opts
           }
         }
-        by_name, by_alias = params.partition { |_proxy, name, _opts| name == param_key }
-        by_name + by_alias
+        params
       end
     end
   end

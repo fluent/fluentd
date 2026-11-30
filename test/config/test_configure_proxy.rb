@@ -381,6 +381,33 @@ module Fluent::Config
         end
       end
 
+      sub_test_case '#param_names_with_alias' do
+        setup do
+          @proxy = Fluent::Config::ConfigureProxy.new(:section, type_lookup: @type_lookup)
+        end
+
+        test 'follows parameters added or removed after a lookup' do
+          @proxy.config_param(:user, :string, alias: :legacy)
+          assert_equal([:user], @proxy.param_names_with_alias(:legacy))
+          assert_equal([], @proxy.param_names_with_alias(:user))
+
+          @proxy.config_param(:token, :string, alias: :legacy)
+          assert_equal([:user, :token], @proxy.param_names_with_alias(:legacy))
+
+          @proxy.config_section(:token) { config_param :value, :string }
+          assert_equal([:user], @proxy.param_names_with_alias(:legacy))
+        end
+
+        test 'includes parameters of both proxies after merge' do
+          @proxy.config_param(:user, :string, alias: :legacy)
+          assert_equal([:user], @proxy.param_names_with_alias(:legacy))
+
+          sub = Fluent::Config::ConfigureProxy.new(:section, type_lookup: @type_lookup)
+          sub.config_param(:token, :string, alias: :legacy)
+          assert_equal([:user, :token], @proxy.merge(sub).param_names_with_alias(:legacy))
+        end
+      end
+
       sub_test_case '#desc' do
         setup do
           @proxy = Fluent::Config::ConfigureProxy.new(:section, type_lookup: @type_lookup)
