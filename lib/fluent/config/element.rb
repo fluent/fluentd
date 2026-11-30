@@ -168,9 +168,8 @@ module Fluent
         new_elem
       end
 
-      # Child sections are left out, and values of keys that the section does not define are masked.
-      # They may belong to a plugin configured later, e.g. one in <store>, <secondary> or <buffer>,
-      # whose secret parameters are not known yet.
+      # Child sections and keys that the section does not define may belong to a plugin configured later,
+      # e.g. one in <store>, <secondary> or <buffer>, whose secret parameters are not known yet.
       def dump_for_error
         section = dup
         section.elements = []
@@ -280,8 +279,7 @@ module Fluent
 
       private
 
-      # The parameters that accept the key as their name or alias, matched by name first.
-      # A key can match several of them, e.g. an alias that is also the name of another parameter.
+      # A key can match several parameters, e.g. an alias that is also the name of another parameter.
       def params_for(key)
         return [] if @corresponding_proxies.empty?
 
