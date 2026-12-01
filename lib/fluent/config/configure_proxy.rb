@@ -18,7 +18,8 @@ module Fluent
   module Config
     class ConfigureProxy
       attr_accessor :name, :final, :param_name, :init, :required, :multi, :alias, :configured_in_section
-      attr_accessor :argument, :params, :defaults, :descriptions, :sections
+      attr_accessor :argument, :defaults, :descriptions, :sections
+      attr_reader :params
       # config_param :desc, :string, default: '....'
       # config_set_default :buffer_type, :memory
       #
@@ -91,6 +92,18 @@ module Fluent
 
       def final?
         !!@final
+      end
+
+      def params=(params)
+        @params = params
+        @param_names_by_alias = nil
+      end
+
+      def param_names_with_alias(key)
+        @param_names_by_alias ||= @params.each_with_object({}) { |(name, (_block, opts)), names|
+          (names[opts[:alias]] ||= []) << name if opts[:alias]
+        }
+        @param_names_by_alias.fetch(key, [])
       end
 
       def merge(other) # self is base class, other is subclass
@@ -324,6 +337,7 @@ module Fluent
 
         @sections.delete(name)
         @params[name] = [block, opts]
+        @param_names_by_alias = nil
         name
       end
 
@@ -363,6 +377,7 @@ module Fluent
         sub_proxy.instance_exec(&block)
 
         @params.delete(name)
+        @param_names_by_alias = nil
         @sections[name] = sub_proxy
 
         name
