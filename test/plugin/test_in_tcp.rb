@@ -260,6 +260,50 @@ class TcpInputTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case "regexp parser encoding" do
+    data("batch_emit", { extract: "" }, keep: true)
+    data("single_emit", { extract: "<extract>\ntag_key tag\n</extract>\n" }, keep: true)
+
+    def regexp_config(extract)
+      base_config + %!
+        <parse>
+          @type regexp
+          expression /^(?<key>\\p{Alpha}+):(?<value>.*)$/
+        </parse>
+        #{extract}
+      !
+    end
+
+    test "parse UTF-8 messages without dropping other lines or closing the connection" do |data|
+      d = create_driver(regexp_config(data[:extract]))
+      d.run(expect_records: 4, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send("a:1\ncaf\u00e9:1\nc:3\n".b, 0)
+          waiting(10) { sleep 0.01 until d.events.size >= 3 }
+          sock.send("d:4\n", 0)
+        end
+      end
+
+      assert_equal(["a", "caf\u00e9", "c", "d"], d.events.collect { |event| event[2]["key"] })
+      assert_equal(0, d.logs.count { |log| log.include?("unexpected error on reading data") })
+    end
+
+    test "drop only a message with invalid UTF-8 bytes" do |data|
+      d = create_driver(regexp_config(data[:extract]))
+      d.run(expect_records: 3, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send("a:1\n".b + "\xff:2\n".b + "c:3\n".b, 0)
+          waiting(10) { sleep 0.01 until d.events.size >= 2 }
+          sock.send("d:4\n", 0)
+        end
+      end
+
+      assert_equal(["a", "c", "d"], d.events.collect { |event| event[2]["key"] })
+      assert_equal(1, d.logs.count { |log| log.include?("failed to parse message") })
+      assert_equal(0, d.logs.count { |log| log.include?("unexpected error on reading data") })
+    end
+  end
+
   sub_test_case "delimiter" do
     data("batch_emit", { extract: "" }, keep: true)
     data("single_emit", { extract: "<extract>\ntag_key tag\n</extract>\n" }, keep: true)

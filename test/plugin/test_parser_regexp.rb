@@ -196,6 +196,20 @@ class RegexpParserTest < ::Test::Unit::TestCase
       internal_test_case(d.instance)
     end
 
+    def test_parse_utf8_regexp_with_binary_text
+      conf = {
+        'expression' => %q!/^(?<key>\p{Alpha}+):(?<value>.*)$/!,
+      }
+      d = create_driver(conf)
+      text = "caf\u00e9:1".b
+
+      d.instance.parse(text) do |_time, record|
+        assert_equal "caf\u00e9", record["key"]
+        assert_equal Encoding::UTF_8, record["key"].encoding
+        assert_equal "1", record["value"]
+      end
+    end
+
     def test_parse_with_typed_by_json_hash
       conf = {
         'expression' => %q!/^(?<host>[^ ]*) [^ ]* (?<user>[^ ]*) \[(?<time>[^\]]*)\] \[(?<date>[^\]]*)\] "(?<flag>\S+)(?: +(?<path>[^ ]*) +\S*)?" (?<code>[^ ]*) (?<size>[^ ]*)$/!,
