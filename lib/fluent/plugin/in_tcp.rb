@@ -239,18 +239,18 @@ module Fluent::Plugin
     private
 
     def parse_message(msg)
-      yielding = false
+      block_failed = false
       @parser.parse(msg) do |time, record|
-        yielding = true
-        result = yield time, record
-        yielding = false
-        result
+        yield time, record
+      rescue
+        block_failed = true
+        raise
       end
     rescue => e
       # An error raised in the block is not a parser error.
-      raise if yielding
+      raise if block_failed
 
-      log.warn "failed to parse message", error: e, message: msg[...MAX_LOGGED_MESSAGE_LENGTH], size: msg.bytesize
+      log.on_warn { log.warn "failed to parse message", error: e, message: msg[...MAX_LOGGED_MESSAGE_LENGTH], size: msg.bytesize }
       log.debug_backtrace(e.backtrace)
     end
 
