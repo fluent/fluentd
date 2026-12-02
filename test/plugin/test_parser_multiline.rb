@@ -98,6 +98,35 @@ EOS
     }
   end
 
+  def test_firstline_utf8_regexp_with_binary_text
+    parser = create_parser('format_firstline' => '/^\p{Alpha}+:/', 'format1' => '/^(?<key>\w+):(?<value>.*)/')
+    assert(parser.instance.firstline?("caf\u00e9:2".b))
+    assert(parser.instance.firstline?("a:1".b))
+    assert_false(parser.instance.firstline?("  continued".b))
+  end
+
+  def test_firstline_utf8_regexp_with_text_not_utf8
+    parser = create_parser('format_firstline' => '/^\p{Alpha}+:/', 'format1' => '/^(?<key>\w+):(?<value>.*)/')
+    assert_raise(Encoding::CompatibilityError) do
+      parser.instance.firstline?("\xff:1".b)
+    end
+  end
+
+  def test_parse_utf8_regexp_with_binary_text
+    parser = create_parser('format_firstline' => '/^\w+:/', 'format1' => '/^(?<key>\p{Alpha}+):(?<value>.*)/')
+    r = []
+    parser.instance.parse("caf\u00e9:2\n  continued".b) { |_, record| r << record }
+    assert_equal [{ 'key' => "caf\u00e9", 'value' => "2\n  continued" }], r
+    assert_equal Encoding::UTF_8, r[0]['key'].encoding
+  end
+
+  def test_parse_utf8_regexp_with_text_not_utf8
+    parser = create_parser('format1' => '/^(?<key>\p{Alpha}+):(?<value>.*)/')
+    assert_raise(Encoding::CompatibilityError) do
+      parser.instance.parse("\xff:1".b) { |_, _| }
+    end
+  end
+
   def test_parse_unmatched_lines
     parser = Fluent::Test::Driver::Parser.new(Fluent::Plugin::MultilineParser).configure(
       'format1' => '/^message (?<message_id>\d)/',
