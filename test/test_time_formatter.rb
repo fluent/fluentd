@@ -360,4 +360,15 @@ class TimeFormatterTest < ::Test::Unit::TestCase
     time = event_time("2016-10-03 20:08:30.123456789 +0100", format: '%Y-%m-%d %H:%M:%S.%N %z')
     assert_equal "#{time.sec}.#{time.nsec}", fmt.format(time)
   end
+
+  data('under 0.1 second' => [12345678, '1700000000.012345678'],
+       '5 microseconds' => [5000, '1700000000.000005000'],
+       '1 nanosecond' => [1, '1700000000.000000001'],
+       'zero' => [0, '1700000000.000000000'])
+  test 'NumericTimeFormatter pads nanoseconds with leading zeros when time_type float specified' do |(nsec, expected)|
+    i = DummyForTimeFormatter.new
+    i.configure(config_element('format', '', {'time_type' => 'float'}))
+    fmt = i.time_formatter_create
+    assert_equal expected, fmt.format(Fluent::EventTime.new(1700000000, nsec))
+  end
 end

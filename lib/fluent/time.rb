@@ -456,9 +456,7 @@ module Fluent
     def format_float(time)
       if time.is_a?(Fluent::EventTime) || time.is_a?(Time)
         # 10.015 secs for 10_000_000 times call on MacBookAir
-        nsec_s = time.nsec.to_s
-        nsec_s = '0' * (9 - nsec_s.size) if nsec_s.size < 9
-        "#{time.sec}.#{nsec_s}"
+        "#{time.sec}.#{time.nsec.to_s.rjust(9, '0')}"
       else # integer (or float?)
         time.to_f.to_s
       end
