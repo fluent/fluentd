@@ -168,13 +168,13 @@ op.on('--enable-size-metrics', "Enable plugin record size metrics on fluentd", T
 }
 
 op.on('-v', '--verbose', "increase verbose level (-v: debug, -vv: trace)", TrueClass) {|b|
-  return unless b
+  next unless b
   cur_level = cmd_opts.fetch(:log_level, default_opts[:log_level])
   cmd_opts[:log_level] = [cur_level - 1, Fluent::Log::LEVEL_TRACE].max
 }
 
 op.on('-q', '--quiet', "decrease verbose level (-q: warn, -qq: error)", TrueClass) {|b|
-  return unless b
+  next unless b
   cur_level = cmd_opts.fetch(:log_level, default_opts[:log_level])
   cmd_opts[:log_level] = [cur_level + 1, Fluent::Log::LEVEL_ERROR].min
 }
