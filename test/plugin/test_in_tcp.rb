@@ -1,6 +1,7 @@
 require_relative '../helper'
 require 'fluent/test/driver/input'
 require 'fluent/plugin/in_tcp'
+require 'flexmock/test_unit'
 
 class TcpInputTest < Test::Unit::TestCase
   def setup
@@ -538,6 +539,72 @@ class TcpInputTest < Test::Unit::TestCase
           info_with_head: d.logs.count { |log| log.include?("[info]:") && log.include?("head=") },
         }
       )
+    end
+  end
+
+  sub_test_case "parser error" do
+    test "do not handle an emit error as a parser error" do
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+        <extract>
+          tag_key tag
+        </extract>
+      !)
+      flexmock(d.instance.router).should_receive(:emit).and_raise(RuntimeError, "emit failed")
+
+      assert_raise(RuntimeError.new("emit failed")) do
+        d.run(expect_records: 1, timeout: 10) do
+          create_tcp_socket('127.0.0.1', @port) do |sock|
+            sock.send(%Q({"k":"1"}\n), 0)
+          end
+        end
+      end
+      assert(d.logs.none? { |log| log.include?("failed to parse message") })
+    end
+
+    data("batch_emit", { extract: "" }, keep: true)
+    data("single_emit", { extract: "<extract>\ntag_key tag\n</extract>\n" }, keep: true)
+    test "drop only the line that fails to parse and keep the connection open" do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+          time_key time
+          time_format %Y-%m-%d
+        </parse>
+        #{data[:extract]}
+      !)
+      d.run(expect_records: 3, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send(%Q({"k":"1"}\n{"time":"bad","k":"2"}\n{"k":"3"}\n), 0)
+          waiting(10) { sleep 0.1 until d.events.size >= 2 }
+          sock.send(%Q({"k":"4"}\n), 0)
+        end
+      end
+
+      assert_equal(%w[1 3 4], d.events.map { |_tag, _time, record| record["k"] })
+      assert(d.logs.any? { |log| log.include?("[warn]: failed to parse message") })
+    end
+
+    test "handle a parser error after the parser yielded a record as a parser error" do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+          time_key time
+          time_format %Y-%m-%d
+        </parse>
+        #{data[:extract]}
+      !)
+      d.run(timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send(%Q([{"k":"1"},{"time":"bad","k":"2"}]\n{"k":"3"}\n), 0)
+          waiting(10) { sleep 0.1 until d.events.any? { |_tag, _time, record| record["k"] == "3" } }
+        end
+      end
+
+      assert_equal(%w[1 3], d.events.map { |_tag, _time, record| record["k"] })
+      assert(d.logs.any? { |log| log.include?("[warn]: failed to parse message") })
     end
   end
 
