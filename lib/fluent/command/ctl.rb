@@ -173,7 +173,7 @@ module Fluent
         usage("PID or SVCNAME isn't specified!") if @pid_or_svcname.nil? || @pid_or_svcname.empty?
       else
         usage("PID isn't specified!") if @pid_or_svcname.nil? || @pid_or_svcname.empty?
-        usage("Invalid PID: #{@pid_or_svcname}") unless /^[0-9]+$/.match?(@pid_or_svcname)
+        usage("Invalid PID: #{@pid_or_svcname}") unless /\A[1-9][0-9]*\z/.match?(@pid_or_svcname)
       end
     end
   end

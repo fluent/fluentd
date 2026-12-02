@@ -56,6 +56,10 @@ class TestFluentdCtl < ::Test::Unit::TestCase
   end
 
   data("not a number" => [["shutdown", "abc"], "Error: Invalid PID: abc"],
+       "zero" => [["shutdown", "0"], "Error: Invalid PID: 0"],
+       "leading zero" => [["shutdown", "0123"], "Error: Invalid PID: 0123"],
+       "digits on the first line" => [["shutdown", "123\nabc"], "Error: Invalid PID: 123\nabc"],
+       "digits on the second line" => [["shutdown", "abc\n123"], "Error: Invalid PID: abc\n123"],
        "no PID" => [["shutdown"], "Error: PID isn't specified!"])
   def test_invalid_pid(data)
     omit "Windows accepts a service name instead of a PID" if Fluent.windows?
