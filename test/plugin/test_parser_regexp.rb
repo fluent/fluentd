@@ -210,6 +210,20 @@ class RegexpParserTest < ::Test::Unit::TestCase
       end
     end
 
+    def test_parse_utf8_regexp_with_text_not_utf8
+      conf = {
+        'expression' => %q!/^(?<key>\p{Alpha}+):(?<value>.*)$/!,
+      }
+      d = create_driver(conf)
+
+      assert_raise(Encoding::CompatibilityError) do
+        d.instance.parse("\xff:1".b) { |_time, _record| }
+      end
+      assert_raise(Encoding::CompatibilityError) do
+        d.instance.parse("caf\xC3\xA9:1".b.force_encoding(Encoding::ISO_8859_1)) { |_time, _record| }
+      end
+    end
+
     def test_parse_with_typed_by_json_hash
       conf = {
         'expression' => %q!/^(?<host>[^ ]*) [^ ]* (?<user>[^ ]*) \[(?<time>[^\]]*)\] \[(?<date>[^\]]*)\] "(?<flag>\S+)(?: +(?<path>[^ ]*) +\S*)?" (?<code>[^ ]*) (?<size>[^ ]*)$/!,
