@@ -14,8 +14,6 @@
 #    limitations under the License.
 #
 
-require 'delegate'
-
 require 'fluent/config/error'
 require 'fluent/agent'
 require 'fluent/label'
