@@ -641,6 +641,7 @@ class TcpInputTest < Test::Unit::TestCase
         end
       end
 
+      assert_equal(%w[1 3], d.events.map { |_tag, _time, record| record["k"] })
       assert(d.logs.any? { |log| log.include?("[warn]: failed to parse message") })
     end
   end
