@@ -145,7 +145,7 @@ module Fluent::Plugin
                 next
               end
 
-              @parser.parse(msg) do |time, record|
+              parse_message(msg) do |time, record|
                 unless time && record
                   log.on_warn { warn_pattern_not_matched(msg) }
                   next
@@ -204,7 +204,7 @@ module Fluent::Plugin
                 next
               end
 
-              @parser.parse(msg) do |time, record|
+              parse_message(msg) do |time, record|
                 unless time && record
                   log.on_warn { warn_pattern_not_matched(msg) }
                   next
@@ -237,6 +237,22 @@ module Fluent::Plugin
     end
 
     private
+
+    def parse_message(msg)
+      yielding = false
+      @parser.parse(msg) do |time, record|
+        yielding = true
+        result = yield time, record
+        yielding = false
+        result
+      end
+    rescue => e
+      # An error raised in the block is not a parser error.
+      raise if yielding
+
+      log.warn "failed to parse message", error: e, message: msg[...MAX_LOGGED_MESSAGE_LENGTH], size: msg.bytesize
+      log.debug_backtrace(e.backtrace)
+    end
 
     def warn_pattern_not_matched(msg)
       if msg.length > MAX_LOGGED_MESSAGE_LENGTH
