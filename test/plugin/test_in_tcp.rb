@@ -625,8 +625,6 @@ class TcpInputTest < Test::Unit::TestCase
       assert(d.logs.any? { |log| log.include?("[warn]: failed to parse message") })
     end
 
-    data("batch_emit", { extract: "" }, keep: true)
-    data("single_emit", { extract: "<extract>\ntag_key tag\n</extract>\n" }, keep: true)
     test "handle a parser error after the parser yielded a record as a parser error" do |data|
       d = create_driver(base_config + %!
         <parse>

@@ -242,7 +242,7 @@ module Fluent::Plugin
       block_failed = false
       @parser.parse(msg) do |time, record|
         yield time, record
-      rescue
+      rescue Exception
         block_failed = true
         raise
       end
