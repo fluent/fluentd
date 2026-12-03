@@ -56,6 +56,11 @@ class TestFluentdCtl < ::Test::Unit::TestCase
   end
 
   data("not a number" => [["shutdown", "abc"], "Error: Invalid PID: abc"],
+       "zero" => [["shutdown", "0"], "Error: Invalid PID: 0"],
+       "leading zero" => [["shutdown", "0123"], "Error: Invalid PID: 0123"],
+       "digits on the first line" => [["shutdown", "123\nabc"], "Error: Invalid PID: 123\nabc"],
+       "digits on the second line" => [["shutdown", "abc\n123"], "Error: Invalid PID: abc\n123"],
+       "two trailing newlines" => [["shutdown", "123\n\n"], "Error: Invalid PID: 123\n\n"],
        "no PID" => [["shutdown"], "Error: PID isn't specified!"])
   def test_invalid_pid(data)
     omit "Windows accepts a service name instead of a PID" if Fluent.windows?
@@ -68,6 +73,16 @@ class TestFluentdCtl < ::Test::Unit::TestCase
       assert_equal(1, e.status)
     end
     assert_include(out, message)
+  end
+
+  def test_pid_with_trailing_newline
+    omit "Windows accepts a service name instead of a PID" if Fluent.windows?
+
+    # The PID file that `fluentd --daemon` writes ends with a newline.
+    mock(Process).kill(:USR1, Process.pid) { 1 }
+    assert_nothing_raised do
+      Fluent::Ctl.new(["flush", "#{Process.pid}\n"]).call
+    end
   end
 
   def test_default_winsvc_name
