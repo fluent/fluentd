@@ -415,7 +415,8 @@ class IntailLineFeederTest < Test::Unit::TestCase
     data('UTF-8 string with ASCII format_firstline' => [Encoding::UTF_8, '/^\w+:/'],
          'binary string with UTF-8 format_firstline' => [Encoding::ASCII_8BIT, '/^\p{Alpha}+:/'])
     test 'drops the buffered event and the invalid line in firstline?' do |(encoding, firstline)|
-      file_feed, tw = create_multiline_feed(create_multiline_parser(firstline: firstline))
+      parser = create_multiline_parser(firstline: firstline, format1: '/^(?<key>\p{Alpha}+):(?<value>.*)/')
+      file_feed, tw = create_multiline_feed(parser)
 
       assert_nothing_raised do
         assert_true(file_feed.feed_lines(lines_with(encoding, BAD_LINES), tw))
@@ -463,6 +464,86 @@ class IntailLineFeederTest < Test::Unit::TestCase
 
       file_feed.feed_lines(lines_with(Encoding::ASCII_8BIT, ["d:4\n", "e:5\n"]), tw)
       assert_equal([{ 'key' => 'a', 'value' => '1' }, { 'key' => 'd', 'value' => '4' }], emitted_records)
+    end
+
+    test 'flush_buffer rescues ArgumentError from an UTF-8 buffer with invalid bytes' do
+      parser = create_multiline_parser(firstline: '/^\w+:/')
+      file_feed, tw = create_multiline_feed(parser, flush_interval: 0)
+
+      file_feed.line_buffer = "b:2 caf\xE9\n".dup.force_encoding(Encoding::UTF_8)
+      file_feed.reset_timer
+
+      assert_nothing_raised { file_feed.on_notify(tw) }
+      assert_nil(file_feed.line_buffer)
+      assert_equal([], emitted_records)
+    end
+
+    test 'rescues Encoding::CompatibilityError when format_firstline is not set' do
+      parser = create_multiline_parser(firstline: nil, format1: '/^(?<key>\p{Alpha}+):(?<value>[^\n]*)/')
+      file_feed, tw = create_multiline_feed(parser)
+
+      assert_nothing_raised do
+        assert_true(file_feed.feed_lines(lines_with(Encoding::ASCII_8BIT, BAD_LINES + ["d:4\n"]), tw))
+      end
+      assert_equal(
+        [{ 'key' => 'a', 'value' => '1' }, { 'key' => 'c', 'value' => '3' }, { 'key' => 'd', 'value' => '4' }],
+        emitted_records
+      )
+    end
+
+    test 'keeps the buffered event when only the first line check needs a copy of the invalid line' do
+      parser = create_multiline_parser(
+        firstline: '/^\d{4}-\d{2}-\d{2}/',
+        format1: '/^(?<date>\S+) (?<message>.*)/'
+      )
+      file_feed, tw = create_multiline_feed(parser)
+      lines = ["2026-12-01 start\n", "2026-12-02 caf\xE9\n", "  continued\n", "2026-12-03 next\n", "2026-12-04 last\n"]
+
+      assert_nothing_raised do
+        assert_true(file_feed.feed_lines(lines_with(Encoding::UTF_8, lines), tw))
+      end
+      assert_equal(
+        [{ 'date' => '2026-12-01', 'message' => 'start' }, { 'date' => '2026-12-03', 'message' => 'next' }],
+        emitted_records
+      )
+    end
+
+    sub_test_case 'errors raised in the block are not rescued' do
+      class ErrorParser
+        def initialize(has_firstline)
+          @has_firstline = has_firstline
+        end
+
+        def has_firstline?
+          @has_firstline
+        end
+
+        def firstline?(text)
+          true
+        end
+
+        def parse(text, &block)
+          block.call(Fluent::EventTime.now, { 'message' => text })
+        end
+      end
+
+      test 'from the convert handler' do
+        convert_handler = ->(_line, _es, _tw) { raise ArgumentError, 'from handler' }
+        line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: ErrorParser.new(false), convert_handler: convert_handler)
+        file_feed, tw = create_file_feed(line_feeder)
+
+        assert_raise(ArgumentError.new('from handler')) { file_feed.feed_lines(["a\n"], tw) }
+      end
+
+      test 'from router.emit in flush_buffer' do
+        line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: ErrorParser.new(true))
+        file_feed, tw = create_file_feed(line_feeder)
+        router = Object.new
+        def router.emit(*) = raise(ArgumentError, 'from emit')
+        line_feeder.instance_variable_set(:@router_provider, -> { router })
+
+        assert_raise(ArgumentError.new('from emit')) { file_feed.flush_buffer("a\n", tw) }
+      end
     end
   end
 
