@@ -1616,6 +1616,47 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal({"var1" => "foo 1", "var2" => "bar 1", "var3" => "baz 1"}, events[0][2])
       assert_equal({"var1" => "foo 2", "var2" => "bar 2", "var3" => "baz 2"}, events[1][2])
     end
+
+    data(
+      'utf8 format_firstline' => [
+        '/^\\p{Alpha}+:/', '/^(?<key>\\w+):(?<value>.*)/',
+        # The event with the non-ASCII line does not match format1 and is dropped.
+        [{ "key" => "a", "value" => "1" }, { "key" => "c", "value" => "3" }, { "key" => "d", "value" => "4" }]
+      ],
+      'utf8 format1' => [
+        '/^\\w+:/', '/^(?<key>\\p{Alpha}+):(?<value>.*)/',
+        [{ "key" => "a", "value" => "1\ncaf\u00e9:2\n  continued" }, { "key" => "c", "value" => "3" }, { "key" => "d", "value" => "4" }]
+      ],
+      'utf8 format_firstline and format1' => [
+        '/^\\p{Alpha}+:/', '/^(?<key>\\p{Alpha}+):(?<value>.*)/',
+        [{ "key" => "a", "value" => "1" }, { "key" => "caf\u00e9", "value" => "2\n  continued" }, { "key" => "c", "value" => "3" }, { "key" => "d", "value" => "4" }]
+      ])
+    def test_multiline_utf8_regexp_with_non_ascii_line(data)
+      format_firstline, format1, expected = data
+      Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "wb") { |f|
+        f.write "a:1\ncaf\xC3\xA9:2\n  continued\nc:3\n".b
+      }
+
+      config = config_element("", "", {
+                                "read_from_head" => "true",
+                                "multiline_flush_interval" => "1s",
+                              }, [
+                                config_element("parse", "", {
+                                                 "@type" => "multiline",
+                                                 "format_firstline" => format_firstline,
+                                                 "format1" => format1,
+                                               })
+                              ])
+      d = create_driver(config)
+      d.run(expect_records: expected.size, timeout: 10) do
+        Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "ab") { |f|
+          f.write "d:4\n"
+        }
+      end
+
+      assert_false(d.broken?)
+      assert_equal(expected, d.events.map { |e| e[2] })
+    end
   end
 
   sub_test_case "path" do
