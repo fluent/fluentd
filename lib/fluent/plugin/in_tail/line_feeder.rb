@@ -83,7 +83,8 @@ module Fluent::Plugin
 
       def flush_buffer(tw, buf)
         buf.chomp!
-        @parser.parse(buf) { |time, record|
+        begin
+          @parser.parse(buf) { |time, record|
           if time && record
             record[@path_key] ||= tw.path unless @path_key.nil?
             @router_provider.call.emit(tag_for(tw), time, record)
@@ -95,7 +96,11 @@ module Fluent::Plugin
             end
             @log.warn "got incomplete line at shutdown from #{tw.path}: #{buf.inspect}"
           end
-        }
+          }
+        rescue ArgumentError, Encoding::CompatibilityError => e
+          @log.warn 'invalid line found', file: tw.path, line: buf, error: e.to_s
+          @log.debug_backtrace(e.backtrace)
+        end
       end
 
       # Per-file state replacing TailWatcher::LineBufferTimerFlusher.
@@ -184,7 +189,18 @@ module Fluent::Plugin
         if @parser.has_firstline?
           file_feed.reset_timer
           lines.each { |line|
-            if @parser.firstline?(line)
+            begin
+              firstline = @parser.firstline?(line)
+            rescue ArgumentError, Encoding::CompatibilityError => e
+              # The line can't be checked, so drop it and the lines continuing it.
+              # The event buffered so far is complete, so it is not dropped.
+              @log.warn 'invalid line found', file: tail_watcher.path, line: line, error: e.to_s
+              @log.debug_backtrace(e.backtrace)
+              @convert_handler.call(lb, es, tail_watcher) if lb
+              lb = nil
+              next
+            end
+            if firstline
               if lb
                 @convert_handler.call(lb, es, tail_watcher)
               end
@@ -204,12 +220,18 @@ module Fluent::Plugin
           lb ||= ''
           lines.each do |line|
             lb << line
-            @parser.parse(lb) { |time, record|
-              if time && record
-                @convert_handler.call(lb, es, tail_watcher)
-                lb = ''
-              end
-            }
+            begin
+              @parser.parse(lb) { |time, record|
+                if time && record
+                  @convert_handler.call(lb, es, tail_watcher)
+                  lb = ''
+                end
+              }
+            rescue ArgumentError, Encoding::CompatibilityError => e
+              @log.warn 'invalid line found', file: tail_watcher.path, line: lb, error: e.to_s
+              @log.debug_backtrace(e.backtrace)
+              lb = ''
+            end
           end
         end
         file_feed.line_buffer = lb

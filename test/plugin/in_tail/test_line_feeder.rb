@@ -388,6 +388,73 @@ class IntailLineFeederTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case 'invalid UTF-8 with the multiline parser' do
+    BAD_LINES = [
+      "a:1\n".b, "caf\xE9:2\n".b, "  continued\n".b, "c:3\n".b,
+    ].freeze
+
+    def create_multiline_parser(firstline:, format1: '/^(?<key>\w+):(?<value>.*)/')
+      conf = { 'format1' => format1 }
+      conf['format_firstline'] = firstline if firstline
+      Fluent::Plugin::PARSER_REGISTRY.lookup('multiline').new.tap { |parser|
+        parser.configure(config_element('parse', '', conf))
+      }
+    end
+
+    # Lines as in_tail passes them: read from a file, tagged with the configured encoding.
+    def lines_with(encoding, lines)
+      lines.map { |line| line.dup.force_encoding(encoding) }
+    end
+
+    def create_multiline_feed(parser, flush_interval: nil)
+      line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: parser)
+      file_feed, tw = create_file_feed(line_feeder, flush_interval: flush_interval)
+      [file_feed, tw]
+    end
+
+    data('UTF-8 string with ASCII format_firstline' => [Encoding::UTF_8, '/^\w+:/'],
+         'binary string with UTF-8 format_firstline' => [Encoding::ASCII_8BIT, '/^\p{Alpha}+:/'])
+    test 'drops only the event with the invalid line in firstline?' do |(encoding, firstline)|
+      file_feed, tw = create_multiline_feed(create_multiline_parser(firstline: firstline))
+
+      assert_nothing_raised do
+        assert_true(file_feed.feed_lines(lines_with(encoding, BAD_LINES), tw))
+      end
+      # "a:1" is emitted by the next firstline, "c:3" stays buffered.
+      assert_equal([{ 'key' => 'a', 'value' => '1' }], emitted_records)
+
+      assert_true(file_feed.feed_lines(lines_with(encoding, ["d:4\n"]), tw))
+      assert_equal([{ 'key' => 'a', 'value' => '1' }, { 'key' => 'c', 'value' => '3' }], emitted_records)
+    end
+
+    test 'drops the buffer with the invalid line when format_firstline is not set' do
+      parser = create_multiline_parser(firstline: nil, format1: '/^(?<key>\w+):(?<value>[^\n]*)/')
+      file_feed, tw = create_multiline_feed(parser)
+
+      assert_nothing_raised do
+        assert_true(file_feed.feed_lines(lines_with(Encoding::UTF_8, BAD_LINES + ["d:4\n"]), tw))
+      end
+      assert_equal(
+        [{ 'key' => 'a', 'value' => '1' }, { 'key' => 'c', 'value' => '3' }, { 'key' => 'd', 'value' => '4' }],
+        emitted_records
+      )
+    end
+
+    test 'flush_buffer drops the buffer with the invalid line' do
+      parser = create_multiline_parser(firstline: '/^\w+:/', format1: '/^(?<key>\p{Alpha}+):(?<value>.*)/')
+      file_feed, tw = create_multiline_feed(parser, flush_interval: 0)
+
+      file_feed.feed_lines(lines_with(Encoding::ASCII_8BIT, ["a:1\n", "b:2 caf\xE9\n"]), tw)
+      assert_equal([{ 'key' => 'a', 'value' => '1' }], emitted_records)
+
+      assert_nothing_raised { file_feed.on_notify(tw) }
+      assert_nil(file_feed.line_buffer)
+
+      file_feed.feed_lines(lines_with(Encoding::ASCII_8BIT, ["d:4\n", "e:5\n"]), tw)
+      assert_equal([{ 'key' => 'a', 'value' => '1' }, { 'key' => 'd', 'value' => '4' }], emitted_records)
+    end
+  end
+
   # A plugin which overrides TailInput#setup_watcher may build the deprecated
   # TailWatcher::LineBufferTimerFlusher and pass it to TailWatcher by itself.
   # LineFeeder#feed_lines feeds the lines of such a watcher, keeping the line
