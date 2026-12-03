@@ -192,11 +192,11 @@ module Fluent::Plugin
             begin
               firstline = @parser.firstline?(line)
             rescue ArgumentError, Encoding::CompatibilityError => e
-              # The line can't be checked, so drop it and the lines continuing it.
-              # The event buffered so far is complete, so it is not dropped.
-              @log.warn 'invalid line found', file: tail_watcher.path, line: line, error: e.to_s
+              # The line can't be checked, so it is unknown whether it continues the
+              # buffered event or starts a new one. Emitting the buffered event could
+              # emit it truncated, so drop it together with the bad line.
+              @log.warn 'invalid line found, dropping it and the buffered event', file: tail_watcher.path, line: line, buffered: lb, error: e.to_s
               @log.debug_backtrace(e.backtrace)
-              @convert_handler.call(lb, es, tail_watcher) if lb
               lb = nil
               next
             end
