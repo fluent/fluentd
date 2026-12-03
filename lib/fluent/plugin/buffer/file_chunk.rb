@@ -368,7 +368,7 @@ module Fluent
           else
             # classic buffer chunk - read only chunk
             stat = File.stat(@path)
-            raise Errno::EACCES, @path unless File.readable?(@path)
+            File.open(@path, 'rb').close
 
             @bytesize = stat.size
             restore_metadata_partially(stat)
@@ -381,7 +381,7 @@ module Fluent
           stat = File.stat(@path)
           @bytesize = stat.size
           raise FileChunkError, "enqueued file chunk is empty" if @bytesize.zero?
-          raise Errno::EACCES, @path unless File.readable?(@path)
+          File.open(@path, 'rb').close
 
           @meta_path = @path + '.meta'
           if File.readable?(@meta_path)

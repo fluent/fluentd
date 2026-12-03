@@ -1496,23 +1496,25 @@ class FileBufferTest < Test::Unit::TestCase
     end
 
     data('queued chunk' => 'q', 'v0.12 chunk without metadata' => 'b')
-    test 'startup preserves buffered files when a queued chunk cannot be read' do |mode|
-      omit "NTFS doesn't support UNIX like permissions" if Fluent.windows?
-      omit 'chmod of file does not affect root user' if Process.euid.zero?
-
+    test 'startup preserves buffered files when opening a queued chunk fails' do |mode|
       setup_plugins({'path' => @bufpath})
       _, unreadable = create_first_chunk(mode)
       File.unlink(unreadable + '.meta') if mode == 'b'
       create_second_chunk('q')
-      paths = Dir.glob(File.join(@bufdir, '*'))
-      File.chmod(0, unreadable)
-      assert_false File.readable?(unreadable)
+      files = Dir.glob(File.join(@bufdir, '*')).to_h { |path| [path, File.binread(path)] }
+      file_open = File.method(:open)
+      stub(File).open do |path, *args, **options, &block|
+        raise Errno::EACCES, path if path == unreadable
+        file_open.call(path, *args, **options, &block)
+      end
+      assert_true File.readable?(unreadable)
 
       Fluent::SystemConfig.overwrite_system_config('root_dir' => @bufdir) do
         assert_raise(Errno::EACCES) { @p.start }
       end
 
-      paths.each { |path| assert(File.exist?(path), path) }
+      assert_equal files.keys, Dir.glob(File.join(@bufdir, '*'))
+      files.each { |path, content| assert_equal content, File.binread(path), path }
     end
 
     test '#resume backups enqueued broken metadata' do
