@@ -458,7 +458,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
     data('update_retry false while retrying' => [{update_retry: false}, true, true],
          'update_retry false without a retry' => [{update_retry: false}, false, false],
          'default update_retry while retrying' => [{}, true, true],
-         'default update_retry without a retry' => [{}, false, true])
+         'default update_retry without a retry' => [{}, false, false])
     test 'secondary plugin can rollback a chunk through the primary and update the retry state' do |(kwargs, retrying, updated)|
       priconf = config_element('buffer','tag',{'flush_thread_count' => 0, 'queued_chunks_limit_size' => 1})
       secconf = config_element('secondary','',{'@type' => 'output_secondary_test2'})
@@ -487,10 +487,13 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
     # is committed, which ends the retry, and another chunk fails, which starts a new one. The
     # late rollback of slow from the secondary must not step the new retry. In the second case,
     # good is committed and the new retry starts after try_flush chose the secondary for slow
-    # but before it recorded the send.
-    data('after the send' => :after_send,
-         'between choosing the secondary and recording the send' => :before_record)
-    test 'a late rollback from the secondary does not step a retry that started after the send' do |timing|
+    # but before it recorded the send. Both run with update_retry: false, as out_forward passes
+    # on an ack timeout, and with the default, as out_exec uses when its command fails.
+    data('after the send, update_retry false' => [:after_send, {update_retry: false}],
+         'after the send, default update_retry' => [:after_send, {}],
+         'between choosing the secondary and recording the send, update_retry false' => [:before_record, {update_retry: false}],
+         'between choosing the secondary and recording the send, default update_retry' => [:before_record, {}])
+    test 'a late rollback from the secondary does not step a retry that started after the send' do |(timing, kwargs)|
       priconf = config_element('buffer','tag',{'flush_thread_count' => 0, 'queued_chunks_limit_size' => 10, 'retry_type' => :periodic, 'retry_wait' => 1, 'retry_timeout' => 60, 'retry_secondary_threshold' => 0.1, 'retry_randomize' => false})
       secconf = config_element('secondary','',{'@type' => 'output_secondary_test2'})
       @i.configure(config_element('ROOT','',{},[priconf,secconf]))
@@ -546,7 +549,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       num_errors = @i.statistics["output"]["retry_count"]
 
       Timecop.freeze( now + 20 ) # after the next retry time of the new retry
-      assert_true @i.secondary.rollback_write(slow.unique_id, update_retry: false)
+      assert_true @i.secondary.rollback_write(slow.unique_id, **kwargs)
 
       assert_equal [slow.unique_id], @i.buffer.queue.map(&:unique_id)
       assert_same new_retry, @i.retry

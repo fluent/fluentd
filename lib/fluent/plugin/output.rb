@@ -253,12 +253,9 @@ module Fluent
 
         singleton_class.module_eval do
           define_method(:commit_write){ |chunk_id| @primary_instance.commit_write(chunk_id, delayed: delayed_commit, secondary: true) }
+          # Plugins pass update_retry:, so the keyword stays, but both values take the same path.
           define_method(:rollback_write) do |chunk_id, update_retry: true|
-            if update_retry
-              @primary_instance.rollback_write(chunk_id, update_retry: true)
-            else
-              @primary_instance.rollback_write_from_secondary(chunk_id)
-            end
+            @primary_instance.rollback_write_from_secondary(chunk_id)
           end
         end
       end
@@ -1204,9 +1201,9 @@ module Fluent
 
       # A secondary runs while the primary is already retrying, and only the retry limit
       # ends that phase if the secondary never succeeds. So a rollback from the secondary
-      # updates the retry state even when the plugin passes update_retry: false. It steps
-      # only the retry that was active when the chunk was sent through the secondary, and
-      # nothing once that retry has ended, so a late rollback does not step a newer retry.
+      # updates the retry state whatever update_retry the plugin passes. It steps only the
+      # retry that was active when the chunk was sent through the secondary, and nothing
+      # once that retry has ended, so a late rollback does not step or start a newer retry.
       def rollback_write_from_secondary(chunk_id)
         info = @dequeued_chunks_mutex.synchronize do
           @dequeued_chunks.find{ |i| i.chunk_id == chunk_id }
