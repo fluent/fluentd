@@ -83,7 +83,7 @@ module Fluent::Plugin
 
       def flush_buffer(tw, buf)
         buf.chomp!
-        @parser.parse(buf) { |time, record|
+        parse_or_warn(buf, tw) { |time, record|
           if time && record
             record[@path_key] ||= tw.path unless @path_key.nil?
             @router_provider.call.emit(tag_for(tw), time, record)
@@ -184,7 +184,17 @@ module Fluent::Plugin
         if @parser.has_firstline?
           file_feed.reset_timer
           lines.each { |line|
-            if @parser.firstline?(line)
+            begin
+              firstline = firstline?(line)
+            rescue ArgumentError, Encoding::CompatibilityError => e
+              # The line can't be checked, so it is unknown whether it continues the
+              # buffered event or starts a new one. Drop it together with the buffered event.
+              @log.warn 'invalid line found, dropping it and the buffered event', file: tail_watcher.path, line: line, error: e.to_s
+              @log.debug_backtrace(e.backtrace)
+              lb = nil
+              next
+            end
+            if firstline
               if lb
                 @convert_handler.call(lb, es, tail_watcher)
               end
@@ -204,12 +214,13 @@ module Fluent::Plugin
           lb ||= ''
           lines.each do |line|
             lb << line
-            @parser.parse(lb) { |time, record|
+            parsed = parse_or_warn(lb, tail_watcher) { |time, record|
               if time && record
                 @convert_handler.call(lb, es, tail_watcher)
                 lb = ''
               end
             }
+            lb = '' unless parsed
           end
         end
         file_feed.line_buffer = lb
@@ -217,6 +228,31 @@ module Fluent::Plugin
       end
 
       private
+
+      # Checks the line on a copy with invalid bytes replaced if the line itself
+      # can't be checked. The copy is used only for this check.
+      def firstline?(line)
+        @parser.firstline?(line)
+      rescue ArgumentError, Encoding::CompatibilityError
+        copy = line.encoding == Encoding::ASCII_8BIT ? line.dup.force_encoding(Encoding::UTF_8) : line
+        @parser.firstline?(copy.scrub)
+      end
+
+      # Errors raised in the block, by emit or the convert handler, are raised as before.
+      def parse_or_warn(text, tail_watcher)
+        in_block = false
+        @parser.parse(text) { |time, record|
+          in_block = true
+          yield time, record
+          in_block = false
+        }
+        true
+      rescue ArgumentError, Encoding::CompatibilityError => e
+        raise if in_block
+        @log.warn 'invalid line found', file: tail_watcher.path, line: text, error: e.to_s
+        @log.debug_backtrace(e.backtrace)
+        false
+      end
 
       def tag_for(tw)
         if @tag_prefix || @tag_suffix
