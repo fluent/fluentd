@@ -510,7 +510,7 @@ class TailInputTest < Test::Unit::TestCase
       gw.update_lines_read(first_path, 4)
 
       assert_true(gw.limit_lines_reached?(first_path))
-      assert_true(gw.limit_lines_reached?(second_path))
+      assert_false(gw.limit_lines_reached?(second_path))
     end
 
     test "limit_lines_reached? allows one active path to use the whole group limit" do
@@ -528,6 +528,95 @@ class TailInputTest < Test::Unit::TestCase
       gw.update_lines_read(active_path, 1)
 
       assert_true(gw.limit_lines_reached?(active_path))
+    end
+
+    test "limit_lines_reached? keeps the per-path share as a floor" do
+      gw = Fluent::Plugin::TailInput::GroupWatcher.new(60, 10)
+      busy_path = "#{@tmp_dir}/busy.log"
+      quiet_path = "#{@tmp_dir}/quiet.log"
+      gw.add(busy_path, Object.new)
+      gw.add(quiet_path, Object.new)
+
+      gw.update_reading_time(busy_path)
+      gw.update_lines_read(busy_path, 10)
+
+      assert_true(gw.limit_lines_reached?(busy_path))
+      assert_false(gw.limit_lines_reached?(quiet_path))
+
+      gw.update_reading_time(quiet_path)
+      gw.update_lines_read(quiet_path, 4)
+      assert_false(gw.limit_lines_reached?(quiet_path))
+
+      gw.update_lines_read(quiet_path, 1)
+      assert_true(gw.limit_lines_reached?(quiet_path))
+    end
+
+    test "update_reading_time rolls over an expired period below the limit" do
+      gw = Fluent::Plugin::TailInput::GroupWatcher.new(2, 10)
+      first_path = "#{@tmp_dir}/first.log"
+      second_path = "#{@tmp_dir}/second.log"
+      gw.add(first_path, Object.new)
+      gw.add(second_path, Object.new)
+      start = Fluent::Clock.now
+
+      Fluent::Clock.freeze(start) do
+        gw.update_reading_time(first_path)
+        gw.update_lines_read(first_path, 3)
+      end
+
+      Fluent::Clock.freeze(start + 2) do
+        gw.update_reading_time(second_path)
+        assert_equal(0, gw.number_lines_read)
+        assert_equal(0, gw.current_paths[first_path].number_lines_read)
+        assert_equal(start + 2, gw.start_reading_time)
+      end
+    end
+
+    test "limit_lines_reached? rolls over an expired period at the limit" do
+      gw = Fluent::Plugin::TailInput::GroupWatcher.new(2, 10)
+      first_path = "#{@tmp_dir}/first.log"
+      second_path = "#{@tmp_dir}/second.log"
+      gw.add(first_path, Object.new)
+      gw.add(second_path, Object.new)
+      start = Fluent::Clock.now
+
+      Fluent::Clock.freeze(start) do
+        gw.update_reading_time(first_path)
+        gw.update_lines_read(first_path, 10)
+        assert_true(gw.limit_lines_reached?(first_path))
+      end
+
+      Fluent::Clock.freeze(start + 2) do
+        assert_false(gw.limit_lines_reached?(first_path))
+        assert_equal(0, gw.number_lines_read)
+        assert_equal(0, gw.current_paths[first_path].number_lines_read)
+      end
+    end
+
+    test "group watcher synchronizes limit checks and path registration" do
+      gw = Fluent::Plugin::TailInput::GroupWatcher.new(0, 10)
+      first_path = "#{@tmp_dir}/first.log"
+      gw.add(first_path, Object.new)
+      errors = []
+
+      checker = Thread.new do
+        1000.times do
+          gw.limit_lines_reached?(first_path)
+        end
+      rescue => e
+        errors << e
+      end
+      adder = Thread.new do
+        1000.times do |i|
+          gw.add("#{first_path}.#{i}", Object.new)
+        end
+      rescue => e
+        errors << e
+      end
+      checker.join
+      adder.join
+
+      assert_equal([], errors)
     end
   end
 
@@ -4831,6 +4920,150 @@ class TailInputTest < Test::Unit::TestCase
   end
 
   sub_test_case "throttling logs at in_tail level" do
+    def two_file_group_config(limit, rate_period, options = {})
+      pattern = "/^#{@tmp_dir}\/(?<file>.+)\.log$/"
+      rule = create_rule_directive({ "file" => "/.*/" }, limit)
+      config_element(
+        "ROOT",
+        "",
+        {
+          "path" => "#{@tmp_dir}/*.log",
+          "pos_file" => "#{@tmp_dir}/tail.pos",
+          "tag" => "t1",
+          "format" => "none",
+          "read_from_head" => "true",
+          "rotate_wait" => "1s",
+          "refresh_interval" => "0.2s",
+        }.merge(options)
+      ) + create_group_directive(pattern, rate_period, rule)
+    end
+
+    test "one file can use the group budget left unused by another file" do
+      config = two_file_group_config(10, "60s", { "refresh_interval" => "1h" })
+      a_path = "#{@tmp_dir}/a.log"
+      b_path = "#{@tmp_dir}/b.log"
+      Fluent::FileWrapper.open(a_path, "wb") { |f| f.puts "a-1" }
+      Fluent::FileWrapper.open(b_path, "wb") { |f| f.puts "b-1" }
+
+      d = create_driver(config, false)
+      d.run(timeout: 8) do
+        (2..9).each do |i|
+          Fluent::FileWrapper.open(a_path, "ab") { |f| f.puts "a-#{i}" }
+          waiting(2) { sleep 0.05 until d.events.any? { |e| e[2]["message"] == "a-#{i}" } }
+        end
+
+        messages = d.events.map { |e| e[2]["message"] }
+        assert_equal(9, messages.count { |message| message.start_with?("a-") })
+        assert_equal(1, messages.count("b-1"))
+      end
+    end
+
+    test "a busy file does not starve a quiet file below its share" do
+      config = two_file_group_config(10, "10s", { "refresh_interval" => "1h" })
+      a_path = "#{@tmp_dir}/a.log"
+      b_path = "#{@tmp_dir}/b.log"
+      Fluent::FileWrapper.open(a_path, "wb") { |f| 100.times { f.puts "a" * 100 } }
+      Fluent::FileWrapper.open(b_path, "wb") {}
+
+      d = create_driver(config, false)
+      stop_writing = false
+      writer = nil
+      writer_error = nil
+      d.run(timeout: 8) do
+        writer = Thread.new do
+          until stop_writing
+            Fluent::FileWrapper.open(a_path, "ab") { |f| 2.times { f.puts "a" * 100 } }
+            sleep 0.01
+          end
+        rescue => e
+          writer_error = e
+        end
+
+        expected = []
+        5.times do |i|
+          message = "quiet-#{i}"
+          expected << message
+          Fluent::FileWrapper.open(b_path, "ab") { |f| f.puts message }
+          sleep 0.15
+        end
+
+        waiting(3) do
+          sleep 0.1 until (expected - d.events.map { |e| e[2]["message"] }).empty?
+        end
+        assert_true(writer.alive?)
+      ensure
+        stop_writing = true
+        writer&.join
+      end
+      assert_nil(writer_error)
+    end
+
+    test "a quiet file is read without the watch timer when another file uses the group total" do
+      config = two_file_group_config(10, "2s", { "enable_watch_timer" => "false", "refresh_interval" => "0.5s" })
+      Fluent::FileWrapper.open("#{@tmp_dir}/a.log", "wb") { |f| 10.times { |i| f.puts "a-#{i}" } }
+      Fluent::FileWrapper.open("#{@tmp_dir}/b.log", "wb") { |f| f.puts "b-0" }
+
+      d = create_driver(config, false)
+      d.run(timeout: 5) do
+        waiting(3) { sleep 0.1 until d.events.any? { |e| e[2]["message"] == "b-0" } }
+        assert_equal(11, d.events.size)
+      end
+    end
+
+    test "a file rotated before its first read emits old and new lines once" do
+      config = two_file_group_config(10, "2s", { "follow_inodes" => "false" })
+      b_path = "#{@tmp_dir}/b.log"
+      Fluent::FileWrapper.open("#{@tmp_dir}/a.log", "wb") { |f| 10.times { |i| f.puts "a-#{i}" } }
+      Fluent::FileWrapper.open(b_path, "wb") { |f| f.puts "old-b" }
+
+      d = create_driver(config, false)
+      d.run(timeout: 8) do
+        FileUtils.move(b_path, "#{@tmp_dir}/b.bak")
+        Fluent::FileWrapper.open(b_path, "wb") { |f| f.puts "new-b" }
+
+        waiting(4) do
+          sleep 0.1 until ["old-b", "new-b"].all? { |message| d.events.any? { |e| e[2]["message"] == message } }
+        end
+        sleep 2
+      end
+
+      messages = d.events.map { |e| e[2]["message"] }
+      assert_equal(1, messages.count("old-b"))
+      assert_equal(1, messages.count("new-b"))
+    end
+
+    test "a file rotated while throttled emits old and new lines once" do
+      config = two_file_group_config(10, "4s", {
+        "follow_inodes" => "true",
+        "enable_stat_watcher" => "false",
+      })
+      a_path = "#{@tmp_dir}/a.log"
+      b_path = "#{@tmp_dir}/b.log"
+      Fluent::FileWrapper.open(a_path, "wb") {}
+      Fluent::FileWrapper.open(b_path, "wb") {}
+
+      d = create_driver(config, false)
+      d.run(timeout: 10) do
+        Fluent::FileWrapper.open(a_path, "ab") { |f| 10.times { |i| f.puts "a-#{i}" } }
+        waiting(3) do
+          sleep 0.1 until d.events.map { |e| e[2]["message"] }.count { |message| message.start_with?("a-") } == 10
+        end
+
+        Fluent::FileWrapper.open(b_path, "ab") { |f| f.puts "old-b" }
+        FileUtils.move(b_path, "#{@tmp_dir}/b.bak")
+        Fluent::FileWrapper.open(b_path, "wb") { |f| f.puts "new-b" }
+
+        waiting(5) do
+          sleep 0.1 until ["old-b", "new-b"].all? { |message| d.events.any? { |e| e[2]["message"] == message } }
+        end
+        sleep 2
+      end
+
+      messages = d.events.map { |e| e[2]["message"] }
+      assert_equal(1, messages.count("old-b"))
+      assert_equal(1, messages.count("new-b"))
+    end
+
     data("file test1.log no_limit 5120 text: msg" => ["test1.log", 5120, "msg"],
          "file test2.log no_limit 1024 text: test" => ["test2.log", 1024, "test"])
     def test_lines_collected_with_no_throttling(data)
