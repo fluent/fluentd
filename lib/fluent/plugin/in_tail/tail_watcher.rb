@@ -18,6 +18,7 @@ require 'fluent/plugin/input'
 require 'fluent/file_wrapper'
 require 'fluent/plugin/in_tail/position_file'
 require 'fluent/plugin/in_tail/compatibility'
+require 'fluent/plugin/in_tail/io_handler'
 
 module Fluent::Plugin
   class TailInput < Fluent::Plugin::Input
@@ -50,6 +51,11 @@ module Fluent::Plugin
       attr_accessor :unwatched  # This is used for removing position entry from PositionFile
       attr_reader :watchers
       attr_accessor :group_watcher
+      attr_writer :read_bytes_limit_state
+
+      def read_bytes_limit_state
+        @read_bytes_limit_state ||= IOHandler::ReadBytesLimitState.new
+      end
 
       def tag
         @parsed_tag ||= @path.tr('/', '.').squeeze('.').gsub(/^\./, '')

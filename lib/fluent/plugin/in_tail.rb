@@ -449,6 +449,8 @@ module Fluent::Plugin
         return
       end
 
+      previous_tail_watcher = @tails[path] || @tails_rotate_wait.keys.find { |watcher| watcher.path == path }
+      tw.read_bytes_limit_state = previous_tail_watcher.read_bytes_limit_state if previous_tail_watcher
       @tails[path] = tw
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
       tw.on_notify
@@ -537,12 +539,16 @@ module Fluent::Plugin
         # If `refresh_watcher` find the new file before, this will not be zero.
         # In this case, only we have to do is detaching the current tail_watcher.
         if new_position_entry.read_inode == 0
-          @tails[path] = setup_watcher(new_target_info, new_position_entry)
+          new_tail_watcher = setup_watcher(new_target_info, new_position_entry)
+          new_tail_watcher.read_bytes_limit_state = tail_watcher.read_bytes_limit_state
+          @tails[path] = new_tail_watcher
           @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
           @tails[path].on_notify
         end
       else
-        @tails[path] = setup_watcher(new_target_info, pe)
+        new_tail_watcher = setup_watcher(new_target_info, pe)
+        new_tail_watcher.read_bytes_limit_state = tail_watcher.read_bytes_limit_state
+        @tails[path] = new_tail_watcher
         @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
         @tails[path].on_notify
       end
@@ -660,6 +666,7 @@ module Fluent::Plugin
         log: log,
         read_lines_limit: @read_lines_limit,
         read_bytes_limit_per_second: @read_bytes_limit_per_second,
+        read_bytes_limit_state: watcher.read_bytes_limit_state,
         open_on_every_update: @open_on_every_update,
         metrics: @metrics,
         max_line_size: @max_line_size,

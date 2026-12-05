@@ -666,7 +666,7 @@ class TailInputTest < Test::Unit::TestCase
           mock.proxy(d.instance).io_handler(anything, anything) do |io_handler|
             require 'fluent/config/types'
             limit_bytes_value = Fluent::Config.size_value(limit_bytes)
-            io_handler.instance_variable_set(:@number_bytes_read, limit_bytes_value)
+            io_handler.instance_variable_get(:@read_bytes_limit_state).add_bytes(limit_bytes_value)
             if Fluent.linux? || Fluent.windows?
               mock.proxy(io_handler).handle_notify.at_least(5)
             else

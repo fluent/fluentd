@@ -110,9 +110,35 @@ module Fluent::Plugin
         SHUTDOWN_TIMEOUT = 5
         ASYNC_PENDING = :async_pending
 
+        class ReadBytesLimitState
+          attr_accessor :start_reading_time, :number_bytes_read
+
+          def initialize
+            @start_reading_time = nil
+            @number_bytes_read = 0
+            @mutex = Mutex.new
+          end
+
+          def synchronize(&block)
+            @mutex.synchronize(&block)
+          end
+
+          def start_reading
+            synchronize do
+              @start_reading_time ||= Fluent::Clock.now
+            end
+          end
+
+          def add_bytes(bytes)
+            synchronize do
+              @number_bytes_read += bytes
+            end
+          end
+        end
+
         attr_accessor :shutdown_timeout
 
-        def initialize(watcher, path:, read_lines_limit:, read_bytes_limit_per_second:, max_line_size: nil, log:, open_on_every_update:, encoding: Encoding::ASCII_8BIT, encoding_to_convert: nil, metrics:, &receive_lines)
+        def initialize(watcher, path:, read_lines_limit:, read_bytes_limit_per_second:, read_bytes_limit_state: nil, max_line_size: nil, log:, open_on_every_update:, encoding: Encoding::ASCII_8BIT, encoding_to_convert: nil, metrics:, &receive_lines)
           @watcher = watcher
           @path = path
           @read_lines_limit = read_lines_limit
@@ -125,8 +151,7 @@ module Fluent::Plugin
           @io = nil
           @notify_mutex = Mutex.new
           @log = log
-          @start_reading_time = nil
-          @number_bytes_read = 0
+          @read_bytes_limit_state = read_bytes_limit_state || ReadBytesLimitState.new
           @shutdown_start_time = nil
           @shutdown_timeout = SHUTDOWN_TIMEOUT
           @shutdown_mutex = Mutex.new
@@ -209,18 +234,23 @@ module Fluent::Plugin
 
         def limit_bytes_per_second_reached?
           return false if @read_bytes_limit_per_second < 0 # not enabled by conf
-          return false if @number_bytes_read < @read_bytes_limit_per_second
 
-          @start_reading_time ||= Fluent::Clock.now
-          time_spent_reading = Fluent::Clock.now - @start_reading_time
-          @log.debug("time_spent_reading: #{time_spent_reading} #{ @watcher.path}")
+          @read_bytes_limit_state.synchronize do
+            if @read_bytes_limit_state.number_bytes_read < @read_bytes_limit_per_second
+              false
+            else
+              @read_bytes_limit_state.start_reading_time ||= Fluent::Clock.now
+              time_spent_reading = Fluent::Clock.now - @read_bytes_limit_state.start_reading_time
+              @log.debug("time_spent_reading: #{time_spent_reading} #{ @watcher.path}")
 
-          if time_spent_reading < 1
-            true
-          else
-            @start_reading_time = nil
-            @number_bytes_read = 0
-            false
+              if time_spent_reading < 1
+                true
+              else
+                @read_bytes_limit_state.start_reading_time = nil
+                @read_bytes_limit_state.number_bytes_read = 0
+                false
+              end
+            end
           end
         end
 
@@ -256,12 +286,12 @@ module Fluent::Plugin
               if !io.nil? && @lines.empty?
                 begin
                   while true
-                    @start_reading_time ||= Fluent::Clock.now
+                    @read_bytes_limit_state.start_reading
                     group_watcher&.update_reading_time(@path)
 
                     data = io.readpartial(BYTES_TO_READ, iobuf)
                     @eof = false
-                    @number_bytes_read += data.bytesize
+                    @read_bytes_limit_state.add_bytes(data.bytesize)
                     @fifo << data
 
                     n_lines_before_read = @lines.size
