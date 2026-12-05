@@ -1071,12 +1071,33 @@ class SupervisorTest < ::Test::Unit::TestCase
       stub(Fluent::Engine).init
       stub(Fluent::Engine).run_configure
       stub(Fluent::Engine).run
+      stub(File).umask
 
       enable_count = 0
       stub(RubyVM::YJIT).enable { enable_count += 1; true }
 
       assert_raise(SystemExit) { sv.run_worker }
       assert_equal(expected_count, enable_count)
+    end
+
+    def test_run_worker_applies_umask_without_standalone_mode
+      sv = create_worker(false)
+      sv.instance_variable_set(:@standalone_worker, false)
+      sv.instance_variable_set(:@chumask, "0077")
+      original_umask = File.umask
+
+      stub(sv).install_main_process_signal_handlers
+      stub(Fluent::MessagePackFactory).init
+      stub(Fluent::Engine).init
+      stub(Fluent::Engine).run_configure
+      stub(Fluent::Engine).run
+
+      begin
+        assert_raise(SystemExit) { sv.run_worker }
+        assert_equal(0o077, File.umask)
+      ensure
+        File.umask(original_umask)
+      end
     end
 
     data("succeeded" => [true, "enabled Ruby JIT"],
