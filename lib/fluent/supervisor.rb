@@ -785,8 +785,10 @@ module Fluent
         create_socket_manager if @standalone_worker
         if @standalone_worker
           ServerEngine::Privilege.change(@chuser, @chgroup)
-          File.umask(@chumask.to_i(8))
         end
+        # ServerEngine's daemonize path applies chumask, but its foreground path
+        # does not. Apply it in every worker mode instead of relying on inheritance.
+        File.umask(@chumask.to_i(8))
         MessagePackFactory.init(enable_time_support: @system_config.enable_msgpack_time_support)
         Fluent::Engine.init(@system_config, start_in_parallel: ENV.key?("FLUENT_RUNNING_IN_PARALLEL_WITH_OLD"))
         Fluent::Engine.run_configure(@conf)
