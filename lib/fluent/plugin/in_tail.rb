@@ -541,14 +541,12 @@ module Fluent::Plugin
         # If `refresh_watcher` find the new file before, this will not be zero.
         # In this case, only we have to do is detaching the current tail_watcher.
         if new_position_entry.read_inode == 0
-          new_tail_watcher = setup_watcher(new_target_info, new_position_entry)
-          @tails[path] = new_tail_watcher
+          @tails[path] = setup_watcher(new_target_info, new_position_entry)
           @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
           @tails[path].on_notify
         end
       else
-        new_tail_watcher = setup_watcher(new_target_info, pe)
-        @tails[path] = new_tail_watcher
+        @tails[path] = setup_watcher(new_target_info, pe)
         @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
         @tails[path].on_notify
       end
@@ -619,7 +617,7 @@ module Fluent::Plugin
             end
           end
           elapsed = Fluent::Clock.now - start_time_to_wait
-          if tw.eof_since?(start_time_to_wait + @rotate_wait) && elapsed >= @rotate_wait
+          if tw.drained? && tw.eof_since?(start_time_to_wait + @rotate_wait) && elapsed >= @rotate_wait
             timer.detach
             @tails_rotate_wait.delete(tw)
             detach_watcher(tw, ino)
