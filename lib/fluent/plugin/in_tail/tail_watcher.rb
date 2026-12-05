@@ -23,7 +23,7 @@ require 'fluent/plugin/in_tail/io_handler'
 module Fluent::Plugin
   class TailInput < Fluent::Plugin::Input
     class TailWatcher
-      def initialize(target_info, pe, log, read_from_head, follow_inodes, update_watcher, file_feed, io_handler_build, metrics)
+      def initialize(target_info, pe, log, read_from_head, follow_inodes, update_watcher, file_feed, io_handler_build, metrics, read_bytes_limit_state = nil)
         @path = target_info.path
         @ino = target_info.ino
         @pe = pe || MemoryPositionEntry.new
@@ -36,6 +36,10 @@ module Fluent::Plugin
         @io_handler = nil
         @io_handler_build = io_handler_build
         @metrics = metrics
+        if read_bytes_limit_state
+          @read_bytes_limit_state = read_bytes_limit_state
+          @read_bytes_limit_state.add_watcher(self)
+        end
         @watchers = []
         @detached = false
         @close_pending = false
@@ -51,7 +55,6 @@ module Fluent::Plugin
       attr_accessor :unwatched  # This is used for removing position entry from PositionFile
       attr_reader :watchers
       attr_accessor :group_watcher
-      attr_writer :read_bytes_limit_state
 
       def read_bytes_limit_state
         @read_bytes_limit_state ||= IOHandler::ReadBytesLimitState.new
@@ -91,9 +94,10 @@ module Fluent::Plugin
       def force_close
         @close_pending = false
         if @io_handler
-          @io_handler.close
+          @io_handler.discard
           @io_handler = nil
         end
+        @read_bytes_limit_state&.delete_watcher(self)
       end
 
       def defer_close
@@ -110,6 +114,10 @@ module Fluent::Plugin
 
       def eof?
         @io_handler.nil? || @io_handler.eof?
+      end
+
+      def eof_since?(time)
+        @io_handler.nil? || @io_handler.eof_since?(time)
       end
 
       def drained?
@@ -230,7 +238,9 @@ module Fluent::Plugin
             end
           else
             @log.info "detected rotation of #{@path}"
+            previous_io_handler = @io_handler
             @io_handler = io_handler
+            previous_io_handler.discard if previous_io_handler != @io_handler
           end
           @metrics.rotated.inc
         end

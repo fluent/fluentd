@@ -63,6 +63,7 @@ module Fluent::Plugin
       @paths = []
       @tails = {}
       @tails_rotate_wait = {}
+      @read_bytes_limit_states = {}
       @pf_file = nil
       @watcher_refresh_monitor = Monitor.new
       @pf = nil
@@ -393,7 +394,7 @@ module Fluent::Plugin
       @line_feeder ||= build_line_feeder
       file_feed = @line_feeder.new_file_feed(flush_interval: @multiline_flush_interval)
       read_from_head = !@startup || @read_from_head
-      tw = TailWatcher.new(target_info, pe, log, read_from_head, @follow_inodes, method(:update_watcher), file_feed, method(:io_handler), @metrics)
+      tw = TailWatcher.new(target_info, pe, log, read_from_head, @follow_inodes, method(:update_watcher), file_feed, method(:io_handler), @metrics, read_bytes_limit_state_for(target_info.path))
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
 
       if @enable_watch_timer
@@ -449,8 +450,6 @@ module Fluent::Plugin
         return
       end
 
-      previous_tail_watcher = @tails[path] || @tails_rotate_wait.keys.find { |watcher| watcher.path == path }
-      tw.read_bytes_limit_state = previous_tail_watcher.read_bytes_limit_state if previous_tail_watcher
       @tails[path] = tw
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
       tw.on_notify
@@ -540,14 +539,12 @@ module Fluent::Plugin
         # In this case, only we have to do is detaching the current tail_watcher.
         if new_position_entry.read_inode == 0
           new_tail_watcher = setup_watcher(new_target_info, new_position_entry)
-          new_tail_watcher.read_bytes_limit_state = tail_watcher.read_bytes_limit_state
           @tails[path] = new_tail_watcher
           @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
           @tails[path].on_notify
         end
       else
         new_tail_watcher = setup_watcher(new_target_info, pe)
-        new_tail_watcher.read_bytes_limit_state = tail_watcher.read_bytes_limit_state
         @tails[path] = new_tail_watcher
         @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
         @tails[path].on_notify
@@ -596,7 +593,7 @@ module Fluent::Plugin
     def detach_watcher_after_rotate_wait(tw, ino)
       # Call event_loop_attach/event_loop_detach is high-cost for short-live object.
       # If this has a problem with large number of files, use @_event_loop directly instead of timer_execute.
-      if @open_on_every_update
+      if @open_on_every_update && !throttling_is_enabled?(tw)
         # Detach now because it's already closed, waiting it doesn't make sense.
         detach_watcher(tw, ino)
         return
@@ -619,7 +616,7 @@ module Fluent::Plugin
             end
           end
           elapsed = Fluent::Clock.now - start_time_to_wait
-          if tw.eof? && elapsed >= @rotate_wait
+          if tw.eof_since?(start_time_to_wait + @rotate_wait) && elapsed >= @rotate_wait
             timer.detach
             @tails_rotate_wait.delete(tw)
             detach_watcher(tw, ino)
@@ -659,6 +656,18 @@ module Fluent::Plugin
     end
 
     private
+
+    def read_bytes_limit_state_for(path)
+      return nil unless @read_bytes_limit_per_second > 0
+
+      state = (@read_bytes_limit_states[path] ||= TailWatcher::IOHandler::ReadBytesLimitState.new)
+      state.on_empty = -> { release_read_bytes_limit_state(path, state) }
+      state
+    end
+
+    def release_read_bytes_limit_state(path, state)
+      @read_bytes_limit_states.delete(path) if @read_bytes_limit_states[path].equal?(state)
+    end
 
     def io_handler(watcher, path)
       opts = {
