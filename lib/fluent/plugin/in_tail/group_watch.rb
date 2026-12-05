@@ -124,7 +124,7 @@ module Fluent::Plugin
     end
 
     class GroupWatcher
-      attr_accessor :current_paths, :limit, :number_lines_read, :start_reading_time, :rate_period
+      attr_accessor :current_paths, :limit, :start_reading_time, :rate_period
 
       FileCounter = Struct.new(
         :number_lines_read,
@@ -158,24 +158,33 @@ module Fluent::Plugin
       end
 
       def update_reading_time(path)
-        @current_paths[path].start_reading_time ||= Fluent::Clock.now
+        now = Fluent::Clock.now
+        @start_reading_time ||= now
+        @current_paths[path].start_reading_time ||= now
       end
 
       def update_lines_read(path, value)
         @current_paths[path].number_lines_read += value
       end
 
-      def reset_counter(path)
-        @current_paths[path].start_reading_time = nil
-        @current_paths[path].number_lines_read = 0
+      def number_lines_read
+        @current_paths.sum { |_path, counter| counter.number_lines_read }
       end
 
-      def time_spent_reading(path)
-        Fluent::Clock.now - @current_paths[path].start_reading_time
+      def reset_counters
+        @start_reading_time = nil
+        @current_paths.each_value do |counter|
+          counter.start_reading_time = nil
+          counter.number_lines_read = 0
+        end
       end
 
-      def limit_time_period_reached?(path)
-        time_spent_reading(path) < @rate_period
+      def time_spent_reading
+        Fluent::Clock.now - @start_reading_time
+      end
+
+      def limit_time_period_reached?
+        !@start_reading_time.nil? && time_spent_reading < @rate_period
       end
 
       def limit_lines_reached?(path)
@@ -183,15 +192,12 @@ module Fluent::Plugin
         return true if @limit == 0
 
         return false if @limit < 0
-        # Give every path at least one line. With more paths than the limit, the integer division
-        # leaves no allotment, and a path that has not started reading yet has no start time to compare.
-        return false if @current_paths[path].number_lines_read < [@limit / size, 1].max
+        return false if number_lines_read < @limit
 
-        # update_reading_time(path)
-        if limit_time_period_reached?(path) # Exceeds limit
+        if limit_time_period_reached? # Exceeds limit
           true
         else # Does not exceed limit
-          reset_counter(path)
+          reset_counters
           false
         end
       end

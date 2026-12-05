@@ -492,6 +492,43 @@ class TailInputTest < Test::Unit::TestCase
       gw.add("#{@tmp_dir}/new.log", Object.new)
       assert_false(gw.limit_lines_reached?("#{@tmp_dir}/new.log"))
     end
+
+    test "limit_lines_reached? judges the limit by total lines read in the group" do
+      gw = Fluent::Plugin::TailInput::GroupWatcher.new(60, 10)
+      first_path = "#{@tmp_dir}/first.log"
+      second_path = "#{@tmp_dir}/second.log"
+      gw.add(first_path, Object.new)
+      gw.add(second_path, Object.new)
+
+      gw.update_reading_time(first_path)
+      gw.update_lines_read(first_path, 5)
+      gw.update_reading_time(second_path)
+      gw.update_lines_read(second_path, 1)
+
+      assert_false(gw.limit_lines_reached?(first_path))
+
+      gw.update_lines_read(first_path, 4)
+
+      assert_true(gw.limit_lines_reached?(first_path))
+      assert_true(gw.limit_lines_reached?(second_path))
+    end
+
+    test "limit_lines_reached? allows one active path to use the whole group limit" do
+      gw = Fluent::Plugin::TailInput::GroupWatcher.new(60, 10)
+      active_path = "#{@tmp_dir}/active.log"
+      idle_path = "#{@tmp_dir}/idle.log"
+      gw.add(active_path, Object.new)
+      gw.add(idle_path, Object.new)
+
+      gw.update_reading_time(active_path)
+      gw.update_lines_read(active_path, 9)
+
+      assert_false(gw.limit_lines_reached?(active_path))
+
+      gw.update_lines_read(active_path, 1)
+
+      assert_true(gw.limit_lines_reached?(active_path))
+    end
   end
 
   sub_test_case "singleline" do
