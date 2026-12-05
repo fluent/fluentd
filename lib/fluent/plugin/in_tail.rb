@@ -63,6 +63,7 @@ module Fluent::Plugin
       @paths = []
       @tails = {}
       @tails_rotate_wait = {}
+      @read_bytes_limit_states = {}
       @pf_file = nil
       @watcher_refresh_monitor = Monitor.new
       @pf = nil
@@ -394,6 +395,9 @@ module Fluent::Plugin
       file_feed = @line_feeder.new_file_feed(flush_interval: @multiline_flush_interval)
       read_from_head = !@startup || @read_from_head
       tw = TailWatcher.new(target_info, pe, log, read_from_head, @follow_inodes, method(:update_watcher), file_feed, method(:io_handler), @metrics)
+      if (state = read_bytes_limit_state_for(target_info.path))
+        tw.read_bytes_limit_state = state
+      end
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
 
       if @enable_watch_timer
@@ -590,7 +594,7 @@ module Fluent::Plugin
     def detach_watcher_after_rotate_wait(tw, ino)
       # Call event_loop_attach/event_loop_detach is high-cost for short-live object.
       # If this has a problem with large number of files, use @_event_loop directly instead of timer_execute.
-      if @open_on_every_update
+      if @open_on_every_update && !throttling_is_enabled?(tw)
         # Detach now because it's already closed, waiting it doesn't make sense.
         detach_watcher(tw, ino)
         return
@@ -613,7 +617,7 @@ module Fluent::Plugin
             end
           end
           elapsed = Fluent::Clock.now - start_time_to_wait
-          if tw.eof? && elapsed >= @rotate_wait
+          if tw.drained? && tw.eof_since?(start_time_to_wait + @rotate_wait) && elapsed >= @rotate_wait
             timer.detach
             @tails_rotate_wait.delete(tw)
             detach_watcher(tw, ino)
@@ -654,12 +658,25 @@ module Fluent::Plugin
 
     private
 
+    def read_bytes_limit_state_for(path)
+      return nil unless @read_bytes_limit_per_second > 0
+
+      state = (@read_bytes_limit_states[path] ||= TailWatcher::IOHandler::ReadBytesLimitState.new)
+      state.on_empty = -> { release_read_bytes_limit_state(path, state) }
+      state
+    end
+
+    def release_read_bytes_limit_state(path, state)
+      @read_bytes_limit_states.delete(path) if @read_bytes_limit_states[path].equal?(state)
+    end
+
     def io_handler(watcher, path)
       opts = {
         path: path,
         log: log,
         read_lines_limit: @read_lines_limit,
         read_bytes_limit_per_second: @read_bytes_limit_per_second,
+        read_bytes_limit_state: watcher.read_bytes_limit_state,
         open_on_every_update: @open_on_every_update,
         metrics: @metrics,
         max_line_size: @max_line_size,
