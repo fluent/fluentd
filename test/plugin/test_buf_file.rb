@@ -1495,6 +1495,28 @@ class FileBufferTest < Test::Unit::TestCase
       assert { File.exist?("#{@bufdir}/backup/worker0/#{@id_output}/#{@d.dump_unique_id_hex(c1id)}.log") }
     end
 
+    data('queued chunk' => 'q', 'v0.12 chunk without metadata' => 'b')
+    test 'startup preserves buffered files when opening a queued chunk fails' do |mode|
+      setup_plugins({'path' => @bufpath})
+      _, unreadable = create_first_chunk(mode)
+      File.unlink(unreadable + '.meta') if mode == 'b'
+      create_second_chunk('q')
+      files = Dir.glob(File.join(@bufdir, '*')).to_h { |path| [path, File.binread(path)] }
+      file_open = File.method(:open)
+      stub(File).open do |path, *args, **options, &block|
+        raise Errno::EACCES, path if path == unreadable
+        file_open.call(path, *args, **options, &block)
+      end
+      assert_true File.readable?(unreadable)
+
+      Fluent::SystemConfig.overwrite_system_config('root_dir' => @bufdir) do
+        assert_raise(Errno::EACCES) { @p.start }
+      end
+
+      assert_equal files.keys, Dir.glob(File.join(@bufdir, '*'))
+      files.each { |path, content| assert_equal content, File.binread(path), path }
+    end
+
     test '#resume backups enqueued broken metadata' do
       setup_plugins({'path' => @bufpath})
       c1id, _ = create_first_chunk('q')
@@ -1509,6 +1531,28 @@ class FileBufferTest < Test::Unit::TestCase
       compare_log(@p, 'enqueued meta file is broken')
       assert { not File.exist?(p2) }
       assert { File.exist?("#{@bufdir}/backup/worker0/#{@id_output}/#{@d.dump_unique_id_hex(c2id)}.log") }
+    end
+
+    test '#resume backs up a queued chunk on a metadata read error and restores healthy chunks' do
+      setup_plugins({'path' => @bufpath})
+      c1id, p1 = create_first_chunk('q')
+      c2id, p2 = create_second_chunk('q')
+      contents = File.binread(p2)
+      file_binread = File.method(:binread)
+      stub(File).binread do |path|
+        raise Errno::EIO if path == p2 + '.meta'
+        file_binread.call(path)
+      end
+
+      Fluent::SystemConfig.overwrite_system_config('root_dir' => @bufdir) do
+        @p.start
+      end
+
+      compare_queued_chunk(@p.queue, c1id, 4, :queued)
+      assert_equal File.binread(p1), @p.queue.first.read
+      assert_false File.exist?(p2)
+      assert_false File.exist?(p2 + '.meta')
+      assert_equal contents, File.binread("#{@bufdir}/backup/worker0/#{@id_output}/#{@d.dump_unique_id_hex(c2id)}.log")
     end
 
     test '#resume backups enqueued broken metadata which has broken id, c, m fields' do
