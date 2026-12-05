@@ -334,6 +334,32 @@ class GrepFilterTest < Test::Unit::TestCase
       end
     end
 
+    sub_test_case 'with a binary message' do
+      # in_tcp and in_tail pass lines on as binary strings, so a record value can be one.
+      # A UTF-8 pattern, such as one with \p{Alpha}, can't match those directly.
+      test 'exclude drops a message with non-ASCII bytes too' do
+        conf = %[
+          <exclude>
+            key message
+            pattern /\\p{Alpha}/
+          </exclude>
+        ]
+        filtered_records = filter(conf, ["ascii only".b, "caf\u00e9 latte".b])
+        assert_equal([], filtered_records)
+      end
+
+      test 'regexp drops a message with non-ASCII bytes that does not match' do
+        conf = %[
+          <regexp>
+            key message
+            pattern /\\p{Alpha}+ OK\\z/
+          </regexp>
+        ]
+        filtered_records = filter(conf, ["status OK".b, "caf\u00e9 BAD".b])
+        assert_equal(['status OK'], filtered_records.map { |r| r['message'] })
+      end
+    end
+
     sub_test_case "and/or section" do
       def records
         [

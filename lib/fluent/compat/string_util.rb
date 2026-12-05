@@ -25,6 +25,19 @@ module Fluent
           $log.info "invalid byte sequence is replaced in `#{string}`"
           string = string.scrub('?')
           retry
+        rescue Encoding::CompatibilityError
+          # in_tcp and in_tail pass lines on as binary strings, so a record value can be
+          # one. A UTF-8 regexp, such as one with \p{Alpha}, can't match a binary string
+          # that has non-ASCII bytes. Retry with a UTF-8 copy when those bytes are valid
+          # UTF-8, as RegexpParser#parse does. Other incompatible input still raises, and
+          # the copy is no longer binary, so the retry can't come back here.
+          raise unless string.encoding == Encoding::ASCII_8BIT && regexp.encoding == Encoding::UTF_8
+
+          utf8_string = string.dup.force_encoding(Encoding::UTF_8)
+          raise unless utf8_string.valid_encoding?
+
+          string = utf8_string
+          retry
         end
         return true
       end
