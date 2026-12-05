@@ -162,12 +162,13 @@ module Fluent::Plugin
             end
           end
 
-          def limit_reached?(limit, reader, log: nil, path: nil)
+          def limit_reached?(limit, reader, log: nil, path: nil, priority: true)
             return false if limit < 0
 
             @mutex.synchronize do
               expire_window
-              return true if reader && @readers.first && @readers.first != reader
+              active_reader = @readers.find { |registered_reader| !registered_reader.drained? }
+              return true if priority && reader && active_reader && active_reader != reader
               return false if @number_bytes_read < limit
 
               @start_reading_time ||= Fluent::Clock.now
@@ -311,7 +312,8 @@ module Fluent::Plugin
         private
 
         def limit_bytes_per_second_reached?
-          @read_bytes_limit_state.limit_reached?(@read_bytes_limit_per_second, self, log: @log, path: @watcher.path)
+          priority = @shutdown_mutex.synchronize { @shutdown_start_time.nil? }
+          @read_bytes_limit_state.limit_reached?(@read_bytes_limit_per_second, self, log: @log, path: @watcher.path, priority: priority)
         end
 
         def should_shutdown_now?

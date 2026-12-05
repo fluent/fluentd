@@ -394,7 +394,10 @@ module Fluent::Plugin
       @line_feeder ||= build_line_feeder
       file_feed = @line_feeder.new_file_feed(flush_interval: @multiline_flush_interval)
       read_from_head = !@startup || @read_from_head
-      tw = TailWatcher.new(target_info, pe, log, read_from_head, @follow_inodes, method(:update_watcher), file_feed, method(:io_handler), @metrics, read_bytes_limit_state_for(target_info.path))
+      tw = TailWatcher.new(target_info, pe, log, read_from_head, @follow_inodes, method(:update_watcher), file_feed, method(:io_handler), @metrics)
+      if (state = read_bytes_limit_state_for(target_info.path))
+        tw.read_bytes_limit_state = state
+      end
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
 
       if @enable_watch_timer

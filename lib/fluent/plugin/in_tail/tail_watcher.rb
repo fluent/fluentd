@@ -23,7 +23,7 @@ require 'fluent/plugin/in_tail/io_handler'
 module Fluent::Plugin
   class TailInput < Fluent::Plugin::Input
     class TailWatcher
-      def initialize(target_info, pe, log, read_from_head, follow_inodes, update_watcher, file_feed, io_handler_build, metrics, read_bytes_limit_state = nil)
+      def initialize(target_info, pe, log, read_from_head, follow_inodes, update_watcher, file_feed, io_handler_build, metrics)
         @path = target_info.path
         @ino = target_info.ino
         @pe = pe || MemoryPositionEntry.new
@@ -36,10 +36,6 @@ module Fluent::Plugin
         @io_handler = nil
         @io_handler_build = io_handler_build
         @metrics = metrics
-        if read_bytes_limit_state
-          @read_bytes_limit_state = read_bytes_limit_state
-          @read_bytes_limit_state.add_watcher(self)
-        end
         @watchers = []
         @detached = false
         @close_pending = false
@@ -58,6 +54,12 @@ module Fluent::Plugin
 
       def read_bytes_limit_state
         @read_bytes_limit_state ||= IOHandler::ReadBytesLimitState.new
+      end
+
+      def read_bytes_limit_state=(state)
+        @read_bytes_limit_state&.delete_watcher(self)
+        @read_bytes_limit_state = state
+        @read_bytes_limit_state.add_watcher(self)
       end
 
       def tag
@@ -94,7 +96,11 @@ module Fluent::Plugin
       def force_close
         @close_pending = false
         if @io_handler
-          @io_handler.discard
+          if @io_handler.respond_to?(:discard)
+            @io_handler.discard
+          else
+            @io_handler.close
+          end
           @io_handler = nil
         end
         @read_bytes_limit_state&.delete_watcher(self)
