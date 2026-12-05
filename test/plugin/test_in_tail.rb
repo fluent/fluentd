@@ -786,6 +786,54 @@ class TailInputTest < Test::Unit::TestCase
                        end)
         end
       end
+
+      def test_read_bytes_limit_per_second_is_enforced_across_rotation
+        limit_bytes = Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ
+        path = "#{@tmp_dir}/tail.txt"
+        line = "#{'x' * 255}\n"
+        chunk = line * (limit_bytes / line.bytesize)
+        assert_equal(limit_bytes, chunk.bytesize)
+
+        Fluent::FileWrapper.open(path, "wb") do |f|
+          f.write(chunk)
+        end
+
+        config = CONFIG_READ_FROM_HEAD +
+                 SINGLE_LINE_CONFIG +
+                 CONFIG_DISABLE_STAT_WATCHER +
+                 config_element("", "", {
+                                  "read_bytes_limit_per_second" => limit_bytes,
+                                  "rotate_wait" => 5,
+                                })
+
+        d = create_driver(config)
+        Fluent::Clock.freeze
+        begin
+          d.run(timeout: 5) do
+            deadline = Fluent::Clock.real_now + 2
+            emitted_bytes = 0
+            while emitted_bytes < limit_bytes && Fluent::Clock.real_now < deadline
+              emitted_bytes = d.events.sum { |event| event[2]["message"].bytesize + 1 }
+              sleep 0.01
+            end
+            assert_equal(limit_bytes, emitted_bytes)
+
+            FileUtils.mv(path, "#{@tmp_dir}/rotated.txt")
+            Fluent::FileWrapper.open(path, "wb") do |f|
+              f.write(chunk)
+            end
+
+            watcher = d.instance.instance_variable_get(:@tails)[path]
+            watcher.on_notify
+            sleep 0.1
+          end
+        ensure
+          Fluent::Clock.return
+        end
+
+        emitted_bytes = d.events.sum { |event| event[2]["message"].bytesize + 1 }
+        assert_operator(emitted_bytes, :<=, limit_bytes)
+      end
     end
 
     data(flat: CONFIG_READ_FROM_HEAD + SINGLE_LINE_CONFIG,
