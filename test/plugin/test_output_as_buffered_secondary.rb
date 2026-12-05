@@ -455,6 +455,108 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       assert{ logs.any?{|l| l.include?("[warn]: retry succeeded by secondary.") } }
     end
 
+    data('update_retry false while retrying' => [{update_retry: false}, true, true],
+         'update_retry false without a retry' => [{update_retry: false}, false, false],
+         'default update_retry while retrying' => [{}, true, true],
+         'default update_retry without a retry' => [{}, false, false])
+    test 'secondary plugin can rollback a chunk through the primary and update the retry state' do |(kwargs, retrying, updated)|
+      priconf = config_element('buffer','tag',{'flush_thread_count' => 0, 'queued_chunks_limit_size' => 1})
+      secconf = config_element('secondary','',{'@type' => 'output_secondary_test2'})
+      @i.configure(config_element('ROOT','',{},[priconf,secconf]))
+      @i.register(:prefer_buffered_processing){ true }
+      @i.start
+      @i.after_start
+
+      @i.emit_events("test.tag.1", dummy_event_stream())
+      @i.buffer.enqueue_all
+      chunk = @i.buffer.dequeue_chunk
+      @i.update_retry_state(chunk.unique_id, false) if retrying
+      # Record the send as try_flush does for a chunk sent through the secondary.
+      @i.instance_variable_get(:@dequeued_chunks) << Fluent::Plugin::Output::DequeuedChunkInfo.new(chunk.unique_id, Time.now, 60, @i.retry)
+      num_errors = @i.statistics["output"]["retry_count"]
+
+      assert_true @i.secondary.rollback_write(chunk.unique_id, **kwargs)
+
+      assert_nil @i.buffer.dequeued[chunk.unique_id]
+      assert_equal [chunk.unique_id], @i.buffer.queue.map(&:unique_id)
+      assert_equal (updated ? num_errors + 1 : num_errors), @i.statistics["output"]["retry_count"]
+      assert_equal (retrying || updated), !@i.retry.nil?
+    end
+
+    # good is sent through the secondary and slow after it, both with delayed commit. Then good
+    # is committed, which ends the retry, and another chunk fails, which starts a new one. The
+    # late rollback of slow from the secondary must not step the new retry. In the second case,
+    # good is committed and the new retry starts after try_flush chose the secondary for slow
+    # but before it recorded the send. Both run with update_retry: false, as out_forward passes
+    # on an ack timeout, and with the default, as out_exec uses when its command fails.
+    data('after the send, update_retry false' => [:after_send, {update_retry: false}],
+         'after the send, default update_retry' => [:after_send, {}],
+         'between choosing the secondary and recording the send, update_retry false' => [:before_record, {update_retry: false}],
+         'between choosing the secondary and recording the send, default update_retry' => [:before_record, {}])
+    test 'a late rollback from the secondary does not step a retry that started after the send' do |(timing, kwargs)|
+      priconf = config_element('buffer','tag',{'flush_thread_count' => 0, 'queued_chunks_limit_size' => 10, 'retry_type' => :periodic, 'retry_wait' => 1, 'retry_timeout' => 60, 'retry_secondary_threshold' => 0.1, 'retry_randomize' => false})
+      secconf = config_element('secondary','',{'@type' => 'output_secondary_test2'})
+      @i.configure(config_element('ROOT','',{},[priconf,secconf]))
+      @i.register(:prefer_buffered_processing){ true }
+      @i.register(:prefer_delayed_commit){ false }
+      @i.register(:write){|chunk| raise "yay, your #write must fail" }
+      @i.secondary.register(:prefer_delayed_commit){ true }
+      @i.secondary.register(:try_write){|chunk| }
+      @i.start
+      @i.after_start
+
+      now = Time.parse('2016-04-13 18:33:30 -0700')
+      Timecop.freeze( now )
+      @i.emit_events("test.tag.good", dummy_event_stream())
+      @i.emit_events("test.tag.slow", dummy_event_stream())
+      @i.buffer.enqueue_all
+      good, slow = @i.buffer.queue.to_a
+      assert_equal ['test.tag.good', 'test.tag.slow'], [good.metadata.tag, slow.metadata.tag]
+
+      @i.update_retry_state(good.unique_id, false)
+      first_retry = @i.retry
+      Timecop.freeze( now + 10 )
+      assert_true first_retry.secondary?
+
+      start_new_retry = lambda do
+        @i.secondary.commit_write(good.unique_id)
+        assert_nil @i.retry
+        @i.update_retry_state(Fluent::UniqueId.generate, false)
+      end
+
+      @i.send(:try_flush)
+      if timing == :before_record
+        hooked = false
+        @i.instance_variable_get(:@write_count_metrics).singleton_class.prepend(Module.new do
+          define_method(:inc) do |*args|
+            result = super(*args)
+            unless hooked
+              hooked = true
+              start_new_retry.call
+            end
+            result
+          end
+        end)
+      end
+      @i.send(:try_flush)
+      start_new_retry.call if timing == :after_send
+      assert_equal [slow.unique_id], @i.buffer.dequeued.keys
+
+      new_retry = @i.retry
+      assert_not_nil new_retry
+      assert_false new_retry.equal?(first_retry)
+      steps = new_retry.steps
+      num_errors = @i.statistics["output"]["retry_count"]
+
+      Timecop.freeze( now + 20 ) # after the next retry time of the new retry
+      assert_true @i.secondary.rollback_write(slow.unique_id, **kwargs)
+
+      assert_equal [slow.unique_id], @i.buffer.queue.map(&:unique_id)
+      assert_same new_retry, @i.retry
+      assert_equal steps, new_retry.steps
+      assert_equal num_errors, @i.statistics["output"]["retry_count"]
+    end
+
     test 'secondary plugin can do delayed commit even if primary does not do it' do
       written = []
       chunks = []
