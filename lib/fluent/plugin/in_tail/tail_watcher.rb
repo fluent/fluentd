@@ -46,6 +46,14 @@ module Fluent::Plugin
       def detached?
         @detached
       end
+
+      def rotate_wait?
+        @rotate_wait == true
+      end
+
+      def rotate_wait=(value)
+        @rotate_wait = value
+      end
       attr_reader :pe
       attr_reader :file_feed
       attr_accessor :unwatched  # This is used for removing position entry from PositionFile
@@ -60,6 +68,16 @@ module Fluent::Plugin
         @read_bytes_limit_state&.delete_watcher(self)
         @read_bytes_limit_state = state
         @read_bytes_limit_state.add_watcher(self)
+      end
+
+      def reset_read_bytes_limit_state!
+        @reset_read_bytes_limit_state = true
+      end
+
+      def consume_read_bytes_limit_state_reset
+        reset = @reset_read_bytes_limit_state
+        @reset_read_bytes_limit_state = false
+        reset
       end
 
       def tag
@@ -120,10 +138,6 @@ module Fluent::Plugin
 
       def eof?
         @io_handler.nil? || @io_handler.eof?
-      end
-
-      def eof_since?(time)
-        @io_handler.nil? || @io_handler.eof_since?(time)
       end
 
       def drained?
@@ -210,7 +224,12 @@ module Fluent::Plugin
             inode = stat.ino
             if inode == @pe.read_inode # truncated
               @pe.update_pos(0)
-              @io_handler.close
+              reset_read_bytes_limit_state!
+              if @io_handler.respond_to?(:discard)
+                @io_handler.discard
+              else
+                @io_handler.close
+              end
             elsif !@io_handler.opened? # There is no previous file. Reuse TailWatcher
               @pe.update(inode, 0)
             else # file is rotated and new file found
@@ -246,7 +265,13 @@ module Fluent::Plugin
             @log.info "detected rotation of #{@path}"
             previous_io_handler = @io_handler
             @io_handler = io_handler
-            previous_io_handler.discard if previous_io_handler != @io_handler
+            if previous_io_handler != @io_handler
+              if previous_io_handler.respond_to?(:discard)
+                previous_io_handler.discard
+              else
+                previous_io_handler.close
+              end
+            end
           end
           @metrics.rotated.inc
         end

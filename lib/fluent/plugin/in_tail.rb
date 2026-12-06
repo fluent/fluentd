@@ -594,7 +594,7 @@ module Fluent::Plugin
     def detach_watcher_after_rotate_wait(tw, ino)
       # Call event_loop_attach/event_loop_detach is high-cost for short-live object.
       # If this has a problem with large number of files, use @_event_loop directly instead of timer_execute.
-      if @open_on_every_update && !throttling_is_enabled?(tw)
+      if @open_on_every_update
         # Detach now because it's already closed, waiting it doesn't make sense.
         detach_watcher(tw, ino)
         return
@@ -602,6 +602,7 @@ module Fluent::Plugin
 
       return if @tails_rotate_wait[tw]
 
+      tw.rotate_wait = true
       if throttling_is_enabled?(tw)
         # When the throttling feature is enabled, it might not reach EOF yet.
         # Should ensure to read all contents before closing it, with keeping throttling.
@@ -617,7 +618,7 @@ module Fluent::Plugin
             end
           end
           elapsed = Fluent::Clock.now - start_time_to_wait
-          if tw.drained? && tw.eof_since?(start_time_to_wait + @rotate_wait) && elapsed >= @rotate_wait
+          if tw.eof? && elapsed >= @rotate_wait
             timer.detach
             @tails_rotate_wait.delete(tw)
             detach_watcher(tw, ino)
@@ -658,11 +659,23 @@ module Fluent::Plugin
 
     private
 
+    def shared_read_bytes_limit?
+      @read_bytes_limit_per_second > 0 && !@open_on_every_update
+    end
+
     def read_bytes_limit_state_for(path)
-      return nil unless @read_bytes_limit_per_second > 0
+      return nil unless shared_read_bytes_limit?
 
       state = (@read_bytes_limit_states[path] ||= TailWatcher::IOHandler::ReadBytesLimitState.new)
       state.on_empty = -> { release_read_bytes_limit_state(path, state) }
+      state
+    end
+
+    def reset_read_bytes_limit_state(path, watcher)
+      state = TailWatcher::IOHandler::ReadBytesLimitState.new
+      state.on_empty = -> { release_read_bytes_limit_state(path, state) }
+      @read_bytes_limit_states[path] = state
+      watcher.read_bytes_limit_state = state
       state
     end
 
@@ -671,12 +684,22 @@ module Fluent::Plugin
     end
 
     def io_handler(watcher, path)
+      read_bytes_limit_state = nil
+      if shared_read_bytes_limit?
+        read_bytes_limit_state = if watcher.consume_read_bytes_limit_state_reset
+                                   reset_read_bytes_limit_state(path, watcher)
+                                 else
+                                   watcher.read_bytes_limit_state
+                                 end
+      end
+
       opts = {
         path: path,
         log: log,
         read_lines_limit: @read_lines_limit,
         read_bytes_limit_per_second: @read_bytes_limit_per_second,
-        read_bytes_limit_state: watcher.read_bytes_limit_state,
+        read_bytes_limit_state: read_bytes_limit_state,
+        shared_read_bytes_limit: !read_bytes_limit_state.nil?,
         open_on_every_update: @open_on_every_update,
         metrics: @metrics,
         max_line_size: @max_line_size,
