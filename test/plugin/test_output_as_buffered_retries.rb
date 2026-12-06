@@ -84,6 +84,11 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       raise
     end
   end
+  # #update_retry_state counts num_errors first and then updates the retry state and the queue,
+  # all under @retry_mutex. Take the mutex to wait until the update finishes.
+  def wait_for_retry_state_update
+    @i.instance_variable_get(:@retry_mutex).synchronize {}
+  end
   def dummy_event_stream
     Fluent::ArrayEventStream.new([
       [ event_time('2016-04-13 18:33:00'), {"name" => "moris", "age" => 36, "message" => "data1"} ],
@@ -323,6 +328,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ Thread.pass until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -356,6 +362,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
         waiting(4){ Thread.pass until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+        wait_for_retry_state_update
 
         assert{ @i.write_count > prev_write_count }
         assert{ @i.num_errors > prev_num_errors }
@@ -414,6 +421,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ Thread.pass until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -435,6 +443,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
         waiting(4){ Thread.pass until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+        wait_for_retry_state_update
 
         assert{ @i.write_count > prev_write_count }
         assert{ @i.num_errors > prev_num_errors }
@@ -603,6 +612,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ Thread.pass until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -622,6 +632,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
         waiting(4){ Thread.pass until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+        wait_for_retry_state_update
 
         assert{ @i.write_count > prev_write_count }
         assert{ @i.num_errors > prev_num_errors }
@@ -646,6 +657,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       Timecop.freeze( now )
       @i.flush_thread_wakeup
       waiting(4){ Thread.pass until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+      wait_for_retry_state_update
 
       logs = @i.log.out.logs
 
@@ -699,6 +711,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ Thread.pass until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -720,6 +733,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
         waiting(4){ Thread.pass until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+        wait_for_retry_state_update
 
         assert{ @i.write_count > prev_write_count }
         assert{ @i.num_errors > prev_num_errors }
@@ -783,6 +797,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(2){ Thread.pass until @i.write_count == 1 && @i.num_errors == 1 }
+      wait_for_retry_state_update
 
       assert(@i.write_count == 1)
       assert(@i.num_errors == 1)
