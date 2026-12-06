@@ -800,11 +800,14 @@ EOL
       d
     end
 
-    def use_socketpair_connections(instance)
+    def use_loopback_connections(instance)
       server_socks = []
       connection_manager = Object.new
       connection_manager.define_singleton_method(:connect) do |host:, port:, hostname:, ack: nil, &block|
-        client, server = UNIXSocket.pair
+        listener = TCPServer.new('127.0.0.1', 0)
+        client = TCPSocket.new('127.0.0.1', listener.addr[1])
+        server = listener.accept
+        listener.close
         server_socks << server
         request_info = Fluent::Plugin::ForwardOutput::ConnectionManager::RequestInfo.new(:established)
         block.call(client, request_info)
@@ -841,7 +844,7 @@ EOL
     test 'does not roll back the newer send' do
       @d = d = create_no_ack_thread_driver
       instance = d.instance
-      server_socks = use_socketpair_connections(instance)
+      server_socks = use_loopback_connections(instance)
 
       resend_after_delayed_commit_timeout(instance)
       chunk_id = instance.sent_chunk_ids.first
@@ -862,7 +865,7 @@ EOL
     test 'rolls back the current send' do
       @d = d = create_no_ack_thread_driver
       instance = d.instance
-      server_socks = use_socketpair_connections(instance)
+      server_socks = use_loopback_connections(instance)
 
       resend_after_delayed_commit_timeout(instance)
       chunk_id = instance.sent_chunk_ids.first
@@ -883,7 +886,7 @@ EOL
     test 'commits the current send with a valid ack' do
       @d = d = create_no_ack_thread_driver
       instance = d.instance
-      server_socks = use_socketpair_connections(instance)
+      server_socks = use_loopback_connections(instance)
 
       resend_after_delayed_commit_timeout(instance)
       chunk_id = instance.sent_chunk_ids.first
