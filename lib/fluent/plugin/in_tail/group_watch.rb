@@ -137,6 +137,7 @@ module Fluent::Plugin
         @rate_period = rate_period
         @limit = limit
         @number_lines_read = 0
+        @counted_paths = Set.new
         @monitor = Monitor.new
       end
 
@@ -176,7 +177,9 @@ module Fluent::Plugin
 
       def update_lines_read(path, value)
         @monitor.synchronize do
+          @start_reading_time ||= Fluent::Clock.now
           @current_paths[path].number_lines_read += value
+          @counted_paths << path if value.positive?
           @number_lines_read += value
         end
       end
@@ -185,9 +188,11 @@ module Fluent::Plugin
         @monitor.synchronize do
           @start_reading_time = nil
           @number_lines_read = 0
-          @current_paths.each_value do |counter|
-            counter.number_lines_read = 0
+          @counted_paths.each do |counted_path|
+            counter = @current_paths[counted_path]
+            counter.number_lines_read = 0 if counter
           end
+          @counted_paths.clear
         end
       end
 

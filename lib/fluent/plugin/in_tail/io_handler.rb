@@ -168,7 +168,7 @@ module Fluent::Plugin
         end
 
         def eof?
-          @eof
+          @eof && (!@io || @io.eof?)
         end
 
         def drained?

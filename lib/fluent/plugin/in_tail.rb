@@ -613,7 +613,7 @@ module Fluent::Plugin
             end
           end
           elapsed = Fluent::Clock.now - start_time_to_wait
-          if tw.eof? && elapsed >= @rotate_wait
+          if elapsed >= @rotate_wait && tw.drained? && tw.eof?
             timer.detach
             @tails_rotate_wait.delete(tw)
             detach_watcher(tw, ino)

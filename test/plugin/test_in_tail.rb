@@ -593,6 +593,70 @@ class TailInputTest < Test::Unit::TestCase
       end
     end
 
+    test "limit_lines_reached? rolls over lines counted after another path reset the period" do
+      gw = Fluent::Plugin::TailInput::GroupWatcher.new(2, 10)
+      first_path = "#{@tmp_dir}/first.log"
+      second_path = "#{@tmp_dir}/second.log"
+      gw.add(first_path, Object.new)
+      gw.add(second_path, Object.new)
+      start = Fluent::Clock.now
+
+      Fluent::Clock.freeze(start) do
+        gw.update_reading_time(first_path)
+        gw.update_lines_read(first_path, 1)
+        gw.update_reading_time(second_path)
+      end
+
+      Fluent::Clock.freeze(start + 2) do
+        gw.limit_lines_reached?(first_path)
+        gw.update_lines_read(second_path, 10)
+        assert_true(gw.limit_lines_reached?(second_path))
+      end
+
+      Fluent::Clock.freeze(start + 4) do
+        assert_false(gw.limit_lines_reached?(second_path))
+      end
+    end
+
+    test "period rollover resets only paths that counted lines" do
+      gw = Fluent::Plugin::TailInput::GroupWatcher.new(0, 10)
+      first_path = "#{@tmp_dir}/first.log"
+      second_path = "#{@tmp_dir}/second.log"
+      gw.add(first_path, Object.new)
+      gw.add(second_path, Object.new)
+      counter_class = Class.new do
+        attr_reader :writes
+
+        def initialize(counter)
+          @counter = counter
+          @writes = 0
+        end
+
+        def number_lines_read
+          @counter.number_lines_read
+        end
+
+        def number_lines_read=(value)
+          @writes += 1
+          @counter.number_lines_read = value
+        end
+
+        def watchers
+          @counter.watchers
+        end
+      end
+      counters = [first_path, second_path].map do |path|
+        counter_class.new(gw.current_paths[path]).tap { |counter| gw.current_paths[path] = counter }
+      end
+
+      gw.update_reading_time(first_path)
+      gw.update_lines_read(first_path, 1)
+      writes_before_check = counters.map(&:writes)
+      gw.limit_lines_reached?(first_path)
+
+      assert_equal([1, 0], counters.map(&:writes).zip(writes_before_check).map { |after, before| after - before })
+    end
+
     test "group watcher synchronizes limit checks and path registration" do
       gw = Fluent::Plugin::TailInput::GroupWatcher.new(0, 10)
       first_path = "#{@tmp_dir}/first.log"
@@ -5054,6 +5118,42 @@ class TailInputTest < Test::Unit::TestCase
         Fluent::FileWrapper.open(b_path, "wb") { |f| f.puts "new-b" }
 
         waiting(5) do
+          sleep 0.1 until ["old-b", "new-b"].all? { |message| d.events.any? { |e| e[2]["message"] == message } }
+        end
+        sleep 2
+      end
+
+      messages = d.events.map { |e| e[2]["message"] }
+      assert_equal(1, messages.count("old-b"))
+      assert_equal(1, messages.count("new-b"))
+    end
+
+    test "a file rotated after reading its share emits old and new lines once" do
+      config = two_file_group_config(10, "6s", {
+        "follow_inodes" => "true",
+        "enable_stat_watcher" => "false",
+      })
+      a_path = "#{@tmp_dir}/a.log"
+      b_path = "#{@tmp_dir}/b.log"
+      Fluent::FileWrapper.open(a_path, "wb") {}
+      Fluent::FileWrapper.open(b_path, "wb") {}
+
+      d = create_driver(config, false)
+      d.run(timeout: 15) do
+        Fluent::FileWrapper.open(b_path, "ab") { |f| 5.times { |i| f.puts "b-#{i}" } }
+        waiting(3) do
+          sleep 0.1 until d.events.count { |e| e[2]["message"].start_with?("b-") } == 5
+        end
+        Fluent::FileWrapper.open(a_path, "ab") { |f| 5.times { |i| f.puts "a-#{i}" } }
+        waiting(3) do
+          sleep 0.1 until d.events.count { |e| e[2]["message"].start_with?("a-") } == 5
+        end
+
+        Fluent::FileWrapper.open(b_path, "ab") { |f| f.puts "old-b" }
+        FileUtils.move(b_path, "#{@tmp_dir}/b.bak")
+        Fluent::FileWrapper.open(b_path, "wb") { |f| f.puts "new-b" }
+
+        waiting(10) do
           sleep 0.1 until ["old-b", "new-b"].all? { |message| d.events.any? { |e| e[2]["message"] == message } }
         end
         sleep 2
