@@ -173,7 +173,7 @@ module Fluent
 
       # Internal states
       FlushThreadState = Struct.new(:thread, :next_clock, :mutex, :cond_var)
-      DequeuedChunkInfo = Struct.new(:chunk_id, :time, :timeout, :secondary_retry) do
+      DequeuedChunkInfo = Struct.new(:chunk_id, :time, :timeout, :secondary_retry, :write_id) do
         def expired?
           time + timeout < Time.now
         end
@@ -227,6 +227,7 @@ module Fluent
         @retry = nil
         @dequeued_chunks = nil
         @dequeued_chunks_mutex = nil
+        @dequeued_chunk_write_id = 0
         @output_enqueue_thread = nil
         @output_flush_threads = nil
         @output_flush_thread_current_position = 0
@@ -254,8 +255,8 @@ module Fluent
         singleton_class.module_eval do
           define_method(:commit_write){ |chunk_id| @primary_instance.commit_write(chunk_id, delayed: delayed_commit, secondary: true) }
           # Plugins pass update_retry:, so the keyword stays, but both values take the same path.
-          define_method(:rollback_write) do |chunk_id, update_retry: true|
-            @primary_instance.rollback_write_from_secondary(chunk_id)
+          define_method(:rollback_write) do |chunk_id, update_retry: true, write_id: nil|
+            @primary_instance.rollback_write_from_secondary(chunk_id, write_id: write_id)
           end
         end
       end
@@ -1178,10 +1179,15 @@ module Fluent
 
       # update_retry parameter is for preventing busy loop by async write
       # We will remove this parameter by re-design retry_state management between threads.
-      def rollback_write(chunk_id, update_retry: true)
+      def rollback_write(chunk_id, update_retry: true, write_id: nil)
         # This API is to rollback chunks explicitly from plugins.
         # 3rd party plugins can depend it on automatic rollback of #try_rollback_write
         @dequeued_chunks_mutex.synchronize do
+          if write_id
+            # A completion of an older write can arrive after the chunk was resent.
+            current_info = @dequeued_chunks.reverse_each.find{ |info| info.chunk_id == chunk_id }
+            return false unless current_info&.write_id == write_id
+          end
           @dequeued_chunks.delete_if{ |info| info.chunk_id == chunk_id }
         end
         # returns true if chunk was rollbacked as expected
@@ -1204,11 +1210,11 @@ module Fluent
       # updates the retry state whatever update_retry the plugin passes. It steps only the
       # retry that was active when the chunk was sent through the secondary, and nothing
       # once that retry has ended, so a late rollback does not step or start a newer retry.
-      def rollback_write_from_secondary(chunk_id)
+      def rollback_write_from_secondary(chunk_id, write_id: nil)
         info = @dequeued_chunks_mutex.synchronize do
-          @dequeued_chunks.find{ |i| i.chunk_id == chunk_id }
+          @dequeued_chunks.reverse_each.find{ |i| i.chunk_id == chunk_id }
         end
-        rolled_back = rollback_write(chunk_id, update_retry: false)
+        rolled_back = rollback_write(chunk_id, update_retry: false, write_id: write_id)
         if rolled_back && info&.secondary_retry
           update_retry_state(chunk_id, true, expected_retry: info.secondary_retry)
         end
@@ -1285,7 +1291,9 @@ module Fluent
             @write_secondary_count_metrics.inc if using_secondary
             @dequeued_chunks_mutex.synchronize do
               # delayed_commit_timeout for secondary is configured in <buffer> of primary (<secondary> don't get <buffer>)
-              @dequeued_chunks << DequeuedChunkInfo.new(chunk.unique_id, Time.now, self.delayed_commit_timeout, secondary_retry)
+              # The write id identifies this send even after the same chunk is resent.
+              write_id = (@dequeued_chunk_write_id += 1)
+              @dequeued_chunks << DequeuedChunkInfo.new(chunk.unique_id, Time.now, self.delayed_commit_timeout, secondary_retry, write_id)
             end
 
             output.try_write(chunk)

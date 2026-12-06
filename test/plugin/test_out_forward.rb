@@ -847,6 +847,8 @@ EOL
       chunk_id = instance.sent_chunk_ids.first
       waitings = instance.ack_handler.instance_variable_get(:@ack_waitings)
       assert_equal 2, waitings.size
+      assert_not_nil waitings.first.write_id
+      assert_not_equal waitings.first.write_id, waitings.last.write_id
       waitings.first.expired_time = Fluent::Clock.now - 1
 
       instance.__send__(:ack_check, 0)
@@ -874,6 +876,25 @@ EOL
       assert_empty instance.buffer.dequeued
       assert_equal [chunk_id], instance.buffer.queue.map(&:unique_id)
       assert_same retry_state, instance.retry
+    ensure
+      server_socks&.each { |sock| sock.close unless sock.closed? }
+    end
+
+    test 'commits the current send with a valid ack' do
+      @d = d = create_no_ack_thread_driver
+      instance = d.instance
+      server_socks = use_socketpair_connections(instance)
+
+      resend_after_delayed_commit_timeout(instance)
+      chunk_id = instance.sent_chunk_ids.first
+      assert_not_nil instance.retry
+      server_socks.last.write({'ack' => Base64.encode64(chunk_id)}.to_msgpack)
+
+      instance.__send__(:ack_check, 0)
+
+      assert_empty instance.buffer.dequeued
+      assert_empty instance.buffer.queue
+      assert_nil instance.retry
     ensure
       server_socks&.each { |sock| sock.close unless sock.closed? }
     end
