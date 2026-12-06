@@ -822,9 +822,11 @@ EOL
       server_socks
     end
 
-    def send_test_chunk(instance)
-      instance.emit_events('test', Fluent::OneEventStream.new(event_time, {'message' => 'synthetic'}))
-      instance.buffer.enqueue_all(true)
+    def send_test_chunk(instance, emit: true)
+      if emit
+        instance.emit_events('test', Fluent::OneEventStream.new(event_time, {'message' => 'synthetic'}))
+        instance.buffer.enqueue_all(true)
+      end
       instance.try_flush
     end
 
@@ -833,7 +835,7 @@ EOL
       info = instance.dequeued_chunks.first
       info.time = Time.now - info.timeout - 1
       instance.try_rollback_write
-      send_test_chunk(instance)
+      send_test_chunk(instance, emit: false)
     end
 
     test 'does not roll back the newer send' do
