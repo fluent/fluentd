@@ -145,6 +145,9 @@ class MatchTest < Test::Unit::TestCase
     assert_raise(Encoding::CompatibilityError) do
       GlobMatchPattern.new('app.あ').match('app.あ'.encode(Encoding::EUC_JP))
     end
+    assert_raise(Encoding::CompatibilityError) do
+      GlobMatchPattern.new('app.あ').match('app.あ'.b.force_encoding(Encoding::ISO_8859_1))
+    end
   end
 
   #def test_character_class
