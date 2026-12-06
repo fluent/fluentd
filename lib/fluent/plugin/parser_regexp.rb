@@ -47,7 +47,16 @@ module Fluent
       end
 
       def parse(text)
-        m = @expression.match(text)
+        m = begin
+          @expression.match(text)
+        rescue Encoding::CompatibilityError
+          raise unless text.encoding == Encoding::ASCII_8BIT && @expression.encoding == Encoding::UTF_8
+
+          utf8_text = text.dup.force_encoding(Encoding::UTF_8)
+          raise unless utf8_text.valid_encoding?
+
+          @expression.match(utf8_text)
+        end
         unless m
           yield nil, nil
           return
