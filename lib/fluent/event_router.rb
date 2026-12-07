@@ -107,12 +107,22 @@ module Fluent
       end
     end
 
+    def emit_without_input_metrics(tag, time, record)
+      unless record.nil?
+        route_stream(tag, OneEventStream.new(time, record), false)
+      end
+    end
+
     def emit_array(tag, array)
       emit_stream(tag, ArrayEventStream.new(array))
     end
 
     def emit_stream(tag, es)
-      callback = find_callback
+      route_stream(tag, es, true)
+    end
+
+    private def route_stream(tag, es, count_input_metrics)
+      callback = find_callback if count_input_metrics
       match(tag).emit_events(tag, es)
       if callback
         callback.call(es)
