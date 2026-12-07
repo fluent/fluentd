@@ -31,7 +31,14 @@ module Fluent
 
       class MultilineRegexpParser < Fluent::Plugin::RegexpParser
         def parse(text)
-          m = @expression.match(text)
+          m = begin
+            @expression.match(text)
+          rescue Encoding::CompatibilityError
+            utf8_text = RegexpParser.utf8_text_for_retry(@expression, text)
+            raise unless utf8_text
+
+            @expression.match(utf8_text)
+          end
           unless m
             yield nil, nil
             return m
@@ -105,6 +112,11 @@ module Fluent
 
       def firstline?(text)
         @firstline_regex.match?(text)
+      rescue Encoding::CompatibilityError
+        utf8_text = RegexpParser.utf8_text_for_retry(@firstline_regex, text)
+        raise unless utf8_text
+
+        @firstline_regex.match?(utf8_text)
       end
 
       private

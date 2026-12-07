@@ -46,14 +46,21 @@ module Fluent
         end
       end
 
+      # Returns a UTF-8 copy of text when regexp is UTF-8 and text is a
+      # binary string with valid UTF-8 bytes. Returns nil otherwise.
+      def self.utf8_text_for_retry(regexp, text)
+        return nil unless text.encoding == Encoding::ASCII_8BIT && regexp.encoding == Encoding::UTF_8
+
+        utf8_text = text.dup.force_encoding(Encoding::UTF_8)
+        utf8_text if utf8_text.valid_encoding?
+      end
+
       def parse(text)
         m = begin
           @expression.match(text)
         rescue Encoding::CompatibilityError
-          raise unless text.encoding == Encoding::ASCII_8BIT && @expression.encoding == Encoding::UTF_8
-
-          utf8_text = text.dup.force_encoding(Encoding::UTF_8)
-          raise unless utf8_text.valid_encoding?
+          utf8_text = RegexpParser.utf8_text_for_retry(@expression, text)
+          raise unless utf8_text
 
           @expression.match(utf8_text)
         end
