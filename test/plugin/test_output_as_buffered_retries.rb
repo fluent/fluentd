@@ -182,7 +182,8 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
 
       @i.flush_thread_wakeup
-      waiting(4){ Thread.pass until @i.write_count > 0 }
+      waiting(4){ Thread.pass until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.write_count > 0 }
       assert{ @i.num_errors > 0 }
@@ -190,7 +191,8 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       now = @i.next_flush_time
       Timecop.freeze( now )
       @i.flush_thread_wakeup
-      waiting(4){ Thread.pass until @i.write_count > 1 }
+      waiting(4){ Thread.pass until @i.write_count > 1 && @i.num_errors > 1 }
+      wait_for_retry_state_update
 
       assert{ @i.write_count > 1 }
       assert{ @i.num_errors > 1 }
@@ -560,7 +562,8 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
 
       @i.flush_thread_wakeup
-      waiting(4){ Thread.pass until @i.write_count > 0 }
+      waiting(4){ Thread.pass until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.write_count > 0 }
       assert{ @i.num_errors > 0 }
@@ -568,7 +571,8 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       now = @i.next_flush_time
       Timecop.freeze( now )
       @i.flush_thread_wakeup
-      waiting(4){ Thread.pass until @i.write_count > 1 }
+      waiting(4){ Thread.pass until @i.write_count > 1 && @i.num_errors > 1 }
+      wait_for_retry_state_update
 
       assert{ @i.write_count > 1 }
       assert{ @i.num_errors > 1 }
@@ -864,6 +868,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -883,6 +888,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
         waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+        wait_for_retry_state_update
 
         assert{ @i.write_count > prev_write_count }
         assert{ @i.num_errors > prev_num_errors }
@@ -936,6 +942,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -955,6 +962,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
         waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+        wait_for_retry_state_update
 
         assert{ @i.write_count > prev_write_count }
         assert{ @i.num_errors > prev_num_errors }
@@ -1002,7 +1010,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       waiting(4){ Thread.pass until @i.write_count > 0 && @i.num_errors > 0 }
       waiting(4) do
         state = @i.instance_variable_get(:@output_flush_threads).first
-        state.thread.status == 'sleep'
+        Thread.pass until state.thread.status == 'sleep'
       end
 
       assert(@i.write_count > 0)
@@ -1014,7 +1022,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       waiting(4){ Thread.pass until @i.write_count > 1 && @i.num_errors > 1 }
       waiting(4) do
         state = @i.instance_variable_get(:@output_flush_threads).first
-        state.thread.status == 'sleep'
+        Thread.pass until state.thread.status == 'sleep'
       end
 
       assert(@i.write_count > 1)
