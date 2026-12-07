@@ -112,8 +112,9 @@ module Fluent
     end
 
     def emit_stream(tag, es)
+      callback = find_callback
       match(tag).emit_events(tag, es)
-      if callback = find_callback
+      if callback
         callback.call(es)
       end
     rescue Pipeline::OutputError => e

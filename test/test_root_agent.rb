@@ -239,6 +239,31 @@ EOC
       assert_equal stats['in_root']['emit_size'], stats['in_label']['emit_size']
       assert_operator stats['in_label']['emit_size'], :>, 0
     end
+
+    test 'counts input records when a parser filter emits an error event' do
+      conf = Config.parse(<<-EOC, "(test)", "(test_dir)", true)
+<source>
+  @type test_in
+</source>
+<filter test>
+  @type parser
+  key_name message
+  <parse>
+    @type json
+  </parse>
+</filter>
+<match test>
+  @type test_out
+</match>
+EOC
+      @ra.configure(conf)
+      input = @ra.inputs.first
+      time = Engine.now
+      input.router.emit_array('test', [[time, {'message' => '{"k":"v"}'}], [time, {'message' => 'not json'}]])
+
+      assert_equal [{'k' => 'v'}], @ra.outputs.first.events['test']
+      assert_equal 2, input.statistics['input']['emit_records']
+    end
   end
 
   sub_test_case 'start/shutdown' do
