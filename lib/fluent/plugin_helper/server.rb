@@ -565,7 +565,7 @@ module Fluent
             @callback.call(data)
           rescue => e
             @log.error "unexpected error in processing UDP data", error: e
-            @log.error_backtrace
+            @log.debug_backtrace
             raise if @under_plugin_development
           end
 
@@ -582,7 +582,7 @@ module Fluent
             @callback.call(data, UDPCallbackSocket.new(@sock, addr, close_socket: @close_socket))
           rescue => e
             @log.error "unexpected error in processing UDP data", error: e
-            @log.error_backtrace
+            @log.debug_backtrace
             raise if @under_plugin_development
           end
         end
