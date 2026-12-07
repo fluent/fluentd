@@ -947,7 +947,7 @@ class ServerPluginHelperTest < Test::Unit::TestCase
         error_logs = @d.log.out.logs.select { |line| line.include?("[error]:") }
         assert_equal([1, true, true],
                      [error_logs.size,
-                      error_logs.first.include?("unexpected error in processing UDP data"),
+                      error_logs.first.include?('unexpected error in processing UDP data error_class=RuntimeError error="failed"'),
                       backtrace_logs.all? { |line| line.include?("[debug]:") }])
       end
     end
