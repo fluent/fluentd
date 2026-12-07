@@ -501,6 +501,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4) { Thread.pass until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert { @i.buffer.queue.size > 0 }
       assert { @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -518,6 +519,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
         waiting(4) { Thread.pass until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+        wait_for_retry_state_update
 
         @i.emit_events("test.tag.1", dummy_event_stream())
         assert { @i.buffer.queue.size <= 2 }
