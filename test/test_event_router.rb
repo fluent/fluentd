@@ -344,5 +344,30 @@ class EventRouterTest < ::Test::Unit::TestCase
         end
       end
     end
+
+    sub_test_case 'non-ASCII match with binary tag' do
+      test 'matches a valid UTF-8 binary tag against a non-ASCII pattern' do
+        tag = 'app.あ'.b
+        event_router.add_rule('app.あ', output)
+        event_router.emit(tag, Engine.now, 'k' => 'v')
+
+        assert_empty emit_handler.events
+        assert_equal 1, output.events[tag].size
+        assert_equal 'v', output.events[tag].first['k']
+      end
+
+      test 'does not block a valid UTF-8 binary tag from reaching a later ASCII match' do
+        tag = 'app.あ'.b
+        other_output = FluentTestOutput.new
+        event_router.add_rule('other.い', other_output)
+        event_router.add_rule('app.**', output)
+        event_router.emit(tag, Engine.now, 'k' => 'v')
+
+        assert_empty emit_handler.events
+        assert_empty other_output.events
+        assert_equal 1, output.events[tag].size
+        assert_equal 'v', output.events[tag].first['k']
+      end
+    end
   end
 end
