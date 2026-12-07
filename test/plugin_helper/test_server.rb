@@ -920,12 +920,8 @@ class ServerPluginHelperTest < Test::Unit::TestCase
     sub_test_case 'callback raises an error' do
       setup do
         @d.under_plugin_development = false
-        # @d is not configured, so @d.log is the shared $log. Give @d its
-        # own logger to change the log level only for this test.
-        @d.log = Fluent::PluginLogger.new($log.dup)
+        @d.log = Fluent::Test::TestLogger.new
         @d.log.level = "debug"
-        # The log device is shared by all tests, so drop older logs.
-        @d.log.out.reset
       end
 
       data("without sock" => false,
