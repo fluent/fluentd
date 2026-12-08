@@ -163,6 +163,9 @@ class BufferedOutputBackupTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4) { Thread.pass until @i.write_count > 0 }
+      # write_count is counted before #write. Wait until the flush thread handles the broken chunk and
+      # takes it out of dequeued, so that chunk_id, the logs and any backup file are ready.
+      waiting(10) { sleep 0.01 until @i.buffer.dequeued.empty? }
 
       assert { @i.write_count > 0 }
       Timecop.freeze(now)
