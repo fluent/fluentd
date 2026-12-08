@@ -1176,6 +1176,7 @@ class FileSingleBufferTest < Test::Unit::TestCase
 
         emit_events(output, tag, dummy_event_stream)
         wait { output.write_count == 1 and output.num_errors == 1 }
+        wait { output.retry }
 
         proceed_to_next_retry(output)
         wait { output.write_count == 2 and output.num_errors == 2 }
