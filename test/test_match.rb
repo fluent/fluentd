@@ -112,6 +112,44 @@ class MatchTest < Test::Unit::TestCase
     assert_glob_match('/(?!a\.).*/', 'b.b.c')
   end
 
+  def test_utf8_pattern_with_binary_tag
+    assert_glob_match('app.あ', 'app.あ')
+    assert_glob_match('app.あ', 'app.あ'.b)
+    assert_glob_match('app.あ', 'app.あ'.b.freeze)
+    assert_glob_not_match('other.い', 'app.あ'.b)
+    assert_glob_match('app.{あ,い}', 'app.あ'.b)
+
+    assert_glob_match('/^app\.\p{Hiragana}$/', 'app.あ'.b)
+    assert_glob_not_match('/^app\.\p{Hiragana}$/', 'app.漢'.b)
+    assert_glob_match('/^app\.あ$/', 'app.あ'.b)
+
+    assert_glob_match('app.**', 'app.あ'.b)
+    assert_glob_match('app.*', 'app.あ'.b)
+
+    assert_or_match('other.い app.**', 'app.あ'.b)
+    assert_or_match('other.い app.あ', 'app.あ'.b)
+    assert_or_not_match('other.い other.う', 'app.あ'.b)
+
+    tag = 'app.あ'.b
+    assert_true GlobMatchPattern.new('app.あ').match(tag)
+    assert_equal Encoding::ASCII_8BIT, tag.encoding
+  end
+
+  def test_utf8_pattern_with_incompatible_tag
+    assert_raise(Encoding::CompatibilityError) do
+      GlobMatchPattern.new('app.あ').match("app.\xff".b)
+    end
+    assert_raise(Encoding::CompatibilityError) do
+      GlobMatchPattern.new('/^app\.\p{Hiragana}$/').match("app.\xff".b)
+    end
+    assert_raise(Encoding::CompatibilityError) do
+      GlobMatchPattern.new('app.あ').match('app.あ'.encode(Encoding::EUC_JP))
+    end
+    assert_raise(Encoding::CompatibilityError) do
+      GlobMatchPattern.new('app.あ').match('app.あ'.b.force_encoding(Encoding::ISO_8859_1))
+    end
+  end
+
   #def test_character_class
   #  assert_match('[a]', 'a')
   #  assert_match('[ab]', 'a')
