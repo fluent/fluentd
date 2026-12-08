@@ -365,7 +365,10 @@ class EventRouterTest < ::Test::Unit::TestCase
       test 'ignores a nil record' do
         event_router.add_rule('test', output)
 
-        event_router.emit_without_input_metrics('test', Engine.now, nil)
+        assert_rr do
+          dont_allow(event_router).match.with_any_args
+          event_router.emit_without_input_metrics('test', Engine.now, nil)
+        end
 
         assert_empty output.events
         assert_empty emit_handler.events
