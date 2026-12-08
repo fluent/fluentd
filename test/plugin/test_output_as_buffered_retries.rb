@@ -640,6 +640,9 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
 
       chunks = @i.buffer.queue.dup
 
+      # enqueue_thread_wait above cleared the interrupt flag, so the enqueue thread enqueues chunks again.
+      # Set the flag again, so that it does not enqueue test.tag.3 after the time moves forward.
+      @i.interrupt_flushes
       @i.emit_events("test.tag.3", dummy_event_stream())
 
       now = @i.next_flush_time
