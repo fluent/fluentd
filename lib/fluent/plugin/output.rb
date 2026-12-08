@@ -567,7 +567,11 @@ module Fluent
           # Need to ensure to stop enqueueing ... after #shutdown, we cannot write any data
           @output_enqueue_thread_running = false
           if @output_enqueue_thread && @output_enqueue_thread.alive?
-            @output_enqueue_thread.wakeup
+            begin
+              @output_enqueue_thread.wakeup
+            rescue ThreadError
+              # The thread can finish between the alive? check and wakeup.
+            end
             @output_enqueue_thread.join
           end
         end
