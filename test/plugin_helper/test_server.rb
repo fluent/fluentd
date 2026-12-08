@@ -916,6 +916,41 @@ class ServerPluginHelperTest < Test::Unit::TestCase
         assert_equal expected, actual_records
       end
     end
+
+    sub_test_case 'callback raises an error' do
+      setup do
+        @d.under_plugin_development = false
+        @d.log = Fluent::Test::TestLogger.new
+        @d.log.level = "debug"
+      end
+
+      data("without sock" => false,
+           "with sock" => true)
+      test 'logs the error message at error level and the backtrace at debug level' do |with_sock|
+        port = unused_port(protocol: :udp)
+        callback = if with_sock
+                     proc { |data, sock| raise "failed" }
+                   else
+                     proc { |data| raise "failed" }
+                   end
+        @d.server_create_udp(:s, port, max_bytes: 128, &callback)
+
+        open_client(:udp, "127.0.0.1", port) do |sock|
+          sock.write("x")
+        end
+        # The backtrace is written after the error message, so wait for it.
+        backtrace_logs = []
+        waiting(10) do
+          sleep 0.1 while (backtrace_logs = @d.log.out.logs.select { |line| line.include?(File.basename(__FILE__)) }).empty?
+        end
+
+        error_logs = @d.log.out.logs.select { |line| line.include?("[error]:") }
+        assert_equal([1, true, true],
+                     [error_logs.size,
+                      error_logs.first.include?('unexpected error in processing UDP data error_class=RuntimeError error="failed"'),
+                      backtrace_logs.all? { |line| line.include?("[debug]:") }])
+      end
+    end
   end
 
   module CertUtil
