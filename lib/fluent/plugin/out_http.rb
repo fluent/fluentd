@@ -154,9 +154,14 @@ module Fluent::Plugin
         # Replace all Fluentd placeholder syntaxes (${...} or %{...})
         endpoint = @endpoint.gsub(%r([$%]{[^}]+}), REPLACED_ENDPOINT_PLACEHOLDER)
         # If @endpoint has placeholder as host name, then, @endpoint_host == REPLACED_ENDPOINT_PLACEHOLDER
-        @endpoint_host = URI.parse(endpoint).host
+        endpoint_uri = URI.parse(endpoint)
+        @endpoint_host = endpoint_uri.host
       rescue URI::InvalidURIError => e
         raise Fluent::ConfigError, "Invalid endpoint URI: #{@endpoint} (#{e.message})"
+      end
+
+      if endpoint_uri.userinfo && !endpoint_uri.userinfo.include?(REPLACED_ENDPOINT_PLACEHOLDER)
+        log.warn "user info in endpoint is not used. Remove it from endpoint and use <auth> for authentication"
       end
 
       @http_opt = setup_http_option
