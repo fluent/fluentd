@@ -231,8 +231,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = Time.parse('2016-04-13 18:33:31 -0700')
       Timecop.freeze( now )
 
-      @i.emit_events("test.tag.2", dummy_event_stream())
-
       assert_equal 0, @i.write_count
       assert_equal 0, @i.num_errors
 
@@ -255,19 +253,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       # retry_timeout == 60(sec), retry_secondary_threshold == 0.8
       now = first_failure + 60 * 0.8 + 1 # to step from primary to secondary
       Timecop.freeze( now )
-
-      unless @i.retry.secondary?
-        @i.enqueue_thread_wait
-        @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
-
-        prev_write_count = @i.write_count
-        prev_num_errors = @i.num_errors
-
-        # next step is on secondary
-        now = first_failure + 60 * 0.8 + 10
-        Timecop.freeze( now )
-      end
 
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
@@ -313,8 +298,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = Time.parse('2016-04-13 18:33:31 -0700')
       Timecop.freeze( now )
 
-      @i.emit_events("test.tag.2", dummy_event_stream())
-
       assert_equal 0, @i.write_count
       assert_equal 0, @i.num_errors
       assert_equal 0, @i.write_secondary_count
@@ -338,19 +321,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       # retry_timeout == 60(sec), retry_secondary_threshold == 0.8
       now = first_failure + 60 * 0.8 + 1 # to step from primary to secondary
       Timecop.freeze( now )
-
-      unless @i.retry.secondary?
-        @i.enqueue_thread_wait
-        @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
-
-        prev_write_count = @i.write_count
-        prev_num_errors = @i.num_errors
-
-        # next step is on secondary
-        now = first_failure + 60 * 0.8 + 10
-        Timecop.freeze( now )
-      end
 
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
@@ -397,8 +367,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = Time.parse('2016-04-13 18:33:31 -0700')
       Timecop.freeze( now )
 
-      @i.emit_events("test.tag.2", dummy_event_stream())
-
       assert_equal 0, @i.write_count
       assert_equal 0, @i.num_errors
 
@@ -421,19 +389,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       # retry_timeout == 60(sec), retry_secondary_threshold == 0.8
       now = first_failure + 60 * 0.8 + 1 # to step from primary to secondary
       Timecop.freeze( now )
-
-      unless @i.retry.secondary?
-        @i.enqueue_thread_wait
-        @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
-
-        prev_write_count = @i.write_count
-        prev_num_errors = @i.num_errors
-
-        # next step is on secondary
-        now = first_failure + 60 * 0.8 + 10
-        Timecop.freeze( now )
-      end
 
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
@@ -593,8 +548,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = Time.parse('2016-04-13 18:33:31 -0700')
       Timecop.freeze( now )
 
-      @i.emit_events("test.tag.2", dummy_event_stream())
-
       assert_equal 0, @i.write_count
       assert_equal 0, @i.num_errors
 
@@ -617,19 +570,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       # retry_timeout == 60(sec), retry_secondary_threshold == 0.8
       now = first_failure + 60 * 0.8 + 1 # to step from primary to secondary
       Timecop.freeze( now )
-
-      unless @i.retry.secondary?
-        @i.enqueue_thread_wait
-        @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
-
-        prev_write_count = @i.write_count
-        prev_num_errors = @i.num_errors
-
-        # next step is on secondary
-        now = first_failure + 60 * 0.8 + 10
-        Timecop.freeze( now )
-      end
 
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
@@ -658,6 +598,38 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       logs = @i.log.out.logs
       waiting(4){ sleep 0.1 until logs.any?{|l| l.include?("[warn]: retry succeeded by secondary.") } }
       assert{ logs.any?{|l| l.include?("[warn]: retry succeeded by secondary.") } }
+    end
+
+    test 'a delayed commit from the secondary ends the retry while another chunk is still queued' do
+      priconf = config_element('buffer','tag',{'flush_thread_count' => 0, 'queued_chunks_limit_size' => 10, 'retry_type' => :periodic, 'retry_wait' => 1, 'retry_timeout' => 60, 'retry_secondary_threshold' => 0.1, 'retry_randomize' => false})
+      secconf = config_element('secondary','',{'@type' => 'output_secondary_test2'})
+      @i.configure(config_element('ROOT','',{},[priconf,secconf]))
+      @i.register(:prefer_buffered_processing){ true }
+      @i.register(:prefer_delayed_commit){ false }
+      @i.register(:write){|chunk| raise "yay, your #write must fail" }
+      @i.secondary.register(:prefer_delayed_commit){ true }
+      @i.secondary.register(:try_write){|chunk| }
+      @i.start
+      @i.after_start
+
+      now = Time.parse('2016-04-13 18:33:30 -0700')
+      Timecop.freeze( now )
+      @i.emit_events("test.tag.1", dummy_event_stream())
+      @i.emit_events("test.tag.2", dummy_event_stream())
+      @i.buffer.enqueue_all
+      first, second = @i.buffer.queue.to_a
+
+      @i.send(:try_flush)
+      Timecop.freeze( now + 10 ) # past retry_timeout * retry_secondary_threshold
+      assert_true @i.retry.secondary?
+      @i.send(:try_flush)
+      assert_equal [first.unique_id], @i.buffer.dequeued.keys
+      assert_equal [second.unique_id], @i.buffer.queue.map(&:unique_id)
+
+      @i.secondary.commit_write(first.unique_id)
+
+      assert_nil @i.retry
+      assert_equal [second.unique_id], @i.buffer.queue.map(&:unique_id)
     end
 
     test 'secondary plugin can do delayed commit even if primary does not do it, and non-committed chunks will be rollbacked by primary' do
