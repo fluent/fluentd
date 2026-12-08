@@ -108,9 +108,14 @@ module Fluent
     end
 
     def emit_without_input_metrics(tag, time, record)
-      unless record.nil?
-        route_stream(tag, OneEventStream.new(time, record), false)
-      end
+      return if record.nil?
+
+      es = OneEventStream.new(time, record)
+      match(tag).emit_events(tag, es)
+    rescue Pipeline::OutputError => e
+      @emit_error_handler.handle_emits_error(tag, e.processed_es, e.internal_error)
+    rescue => e
+      @emit_error_handler.handle_emits_error(tag, es, e)
     end
 
     def emit_array(tag, array)
@@ -118,11 +123,7 @@ module Fluent
     end
 
     def emit_stream(tag, es)
-      route_stream(tag, es, true)
-    end
-
-    private def route_stream(tag, es, count_input_metrics)
-      callback = find_callback if count_input_metrics
+      callback = find_callback
       match(tag).emit_events(tag, es)
       if callback
         callback.call(es)

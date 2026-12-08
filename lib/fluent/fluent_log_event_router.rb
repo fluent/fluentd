@@ -104,11 +104,7 @@ module Fluent
           else
             begin
               tag, time, record = event
-              if @event_router.respond_to?(:emit_without_input_metrics)
-                @event_router.emit_without_input_metrics(tag, time, record)
-              else
-                @event_router.emit(tag, time, record)
-              end
+              @event_router.emit_without_input_metrics(tag, time, record)
             rescue => e
               # This $log.error doesn't emit log events, because of `$log.disable_events(Thread.current)` above
               $log.error "failed to emit fluentd's log event", tag: tag, event: record, error: e
