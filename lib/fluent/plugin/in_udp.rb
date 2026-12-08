@@ -83,7 +83,7 @@ module Fluent::Plugin
         begin
           @parser.parse(data) do |time, record|
             unless time && record
-              log.on_warn { log.warn "pattern not matched", data: data }
+              log.on_warn { log.warn "pattern not matched", data: loggable_message(data) }
               next
             end
 
@@ -96,6 +96,17 @@ module Fluent::Plugin
           end
         end
       end
+    end
+
+    private
+
+    # fluentd's own log events can go to outputs that make JSON, so
+    # bytes that are not valid UTF-8 must not stay in the log as is.
+    def loggable_message(msg)
+      return msg if msg.ascii_only?
+
+      utf8_msg = msg.dup.force_encoding(Encoding::UTF_8)
+      utf8_msg.valid_encoding? ? utf8_msg : msg.dump
     end
   end
 end
