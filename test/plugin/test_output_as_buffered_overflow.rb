@@ -167,6 +167,7 @@ class BufferedOutputOverflowTest < Test::Unit::TestCase
         'chunk_limit_size' => 1024,
         'total_limit_size' => 4096,
         'overflow_action' => "drop_oldest_chunk",
+        'flush_thread_count' => 0,
       }
       @i = create_output()
       @i.configure(config_element('ROOT','',{'log_level' => 'debug'},[config_element('buffer','tag',hash)]))
@@ -199,6 +200,10 @@ class BufferedOutputOverflowTest < Test::Unit::TestCase
       4.times do |i|
         @i.emit_events("tag#{i}", es)
       end
+
+      # Flush here, not in a flush thread, so that no flush moves tag0 while the test reads the queue.
+      @i.try_flush
+      assert{ @i.retry }
 
       assert !@i.buffer.storable?
 
