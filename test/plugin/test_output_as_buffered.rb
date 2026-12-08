@@ -727,6 +727,31 @@ class BufferedOutputTest < Test::Unit::TestCase
         ary.reject!{|e| true }
       end
     end
+
+    test '#before_shutdown stops the enqueue thread even if it finishes right after the alive? check' do
+      @i.thread_wait_until_start
+      @i.stop
+
+      enqueue_thread = @i.instance_variable_get(:@output_enqueue_thread)
+      forced = false
+      # Let the thread finish between the alive? check and wakeup, as it can on a busy machine.
+      enqueue_thread.define_singleton_method(:alive?) do
+        return super() if forced || equal?(Thread.current)
+        forced = true
+        join(10) or Kernel.raise "the enqueue thread did not finish"
+        true
+      end
+      joined = false
+      enqueue_thread.define_singleton_method(:join) do |*args|
+        joined = true if args.empty?
+        super(*args)
+      end
+
+      assert_nothing_raised { @i.before_shutdown }
+      assert_true forced
+      assert_true joined
+      assert_true @i.before_shutdown?
+    end
   end
 
   sub_test_case 'with much longer flush_interval' do
