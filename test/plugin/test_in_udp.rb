@@ -299,4 +299,81 @@ class UdpInputTest < Test::Unit::TestCase
 
     assert_equal expected_records, actual_records
   end
+
+  sub_test_case "pattern not matched" do
+    def pattern_not_matched_logs(d)
+      d.logs.select { |log| log.include?("pattern not matched") }.collect do |log|
+        log.gsub(/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [-+]\d{4} /, "")
+      end
+    end
+
+    def run_with_unmatched_message(message)
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_udp_socket('127.0.0.1', @port) do |u|
+          u.send(message, 0)
+          u.send('{"k":"v"}', 0)
+        end
+      end
+      d
+    end
+
+    test "log ASCII text as is" do
+      d = run_with_unmatched_message("hello")
+      assert_equal(['[warn]: pattern not matched data="hello"' + "\n"], pattern_not_matched_logs(d))
+    end
+
+    test "log ASCII data as before" do
+      d = run_with_unmatched_message("\x01".b)
+      assert_equal(['[warn]: pattern not matched data="\\x01"' + "\n"], pattern_not_matched_logs(d))
+    end
+
+    test "log data that is not valid UTF-8 as valid JSON" do
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+      !)
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == "fluent.warn" }
+      d.run(expect_records: 1, timeout: 10) do
+        # Plugin::Base#start copies the global setting, so turn it on after start.
+        d.instance.log.log_event_enabled = true
+        create_udp_socket('127.0.0.1', @port) do |u|
+          u.send("a\xFFb".b, 0)
+          u.send('{"k":"v"}', 0)
+        end
+      end
+
+      assert_equal(1, records.size)
+      assert_equal('"a\\xFFb"', records.first["data"])
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test "log valid UTF-8 data that is not ASCII as UTF-8" do
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+      !)
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == "fluent.warn" }
+      d.run(expect_records: 1, timeout: 10) do
+        # Plugin::Base#start copies the global setting, so turn it on after start.
+        d.instance.log.log_event_enabled = true
+        create_udp_socket('127.0.0.1', @port) do |u|
+          u.send("日本".b, 0)
+          u.send('{"k":"v"}', 0)
+        end
+      end
+
+      assert_equal(1, records.size)
+      assert_equal(["日本", Encoding::UTF_8], [records.first["data"], records.first["data"].encoding])
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+  end
 end
