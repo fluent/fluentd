@@ -250,16 +250,37 @@ module Fluent::Plugin
       # An error raised in the block is not a parser error.
       raise if block_failed
 
-      log.on_warn { log.warn "failed to parse message", error: e, message: msg[...MAX_LOGGED_MESSAGE_LENGTH], size: msg.bytesize }
+      log.on_warn { log.warn "failed to parse message", error: loggable_error(e), message: loggable_message(msg[...MAX_LOGGED_MESSAGE_LENGTH]), size: msg.bytesize }
       log.debug_backtrace(e.backtrace)
     end
 
     def warn_pattern_not_matched(msg)
       if msg.length > MAX_LOGGED_MESSAGE_LENGTH
-        log.warn "pattern not matched", message: msg[...MAX_LOGGED_MESSAGE_LENGTH], size: msg.bytesize
+        log.warn "pattern not matched", message: loggable_message(msg[...MAX_LOGGED_MESSAGE_LENGTH]), size: msg.bytesize
       else
-        log.warn "pattern not matched", message: msg
+        log.warn "pattern not matched", message: loggable_message(msg)
       end
+    end
+
+    # Log#event escapes the message with inspect, so invalid bytes are not
+    # escaped here again. Escaping twice makes the log event longer, and it
+    # can go over the buffer chunk limit.
+    def loggable_message(msg)
+      return msg if msg.ascii_only?
+
+      utf8_msg = msg.dup.force_encoding(Encoding::UTF_8)
+      utf8_msg.valid_encoding? ? utf8_msg : msg
+    end
+
+    # The parser error message can have the received data in it. Log#event
+    # puts Exception#inspect into the log event as is, and fluentd's own log
+    # events can go to outputs that make JSON.
+    def loggable_error(e)
+      return e if e.message.ascii_only?
+
+      utf8_message = e.message.dup.force_encoding(Encoding::UTF_8)
+      # Exception#exception raises FrozenError on a frozen exception.
+      e.dup.exception(utf8_message.valid_encoding? ? utf8_message : e.message.dump)
     end
 
     def check_client(conn)
