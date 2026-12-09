@@ -38,10 +38,11 @@ module Fluent
       # * TLS session cache/tickets
       # * unix domain sockets
 
-      # stop     : [-]
-      # shutdown : detach server event handler from event loop (event_loop)
-      # close    : close listening sockets
-      # terminate: remote all server instances
+      # stop          : detach and close listening sockets
+      # shutdown      : close connections
+      # after_shutdown: close the connections attached after this, instead of serving them
+      # close         : [-]
+      # terminate     : remove all server instances
 
       attr_reader :_servers # for tests
 
@@ -216,12 +217,8 @@ module Fluent
         sock = server_create_tcp_socket(shared, bind, port)
         socket_option_setter.call(sock)
         close_callback = ->(conn){ @_server_mutex.synchronize{ @_server_connections.delete(conn) } }
-        server = Coolio::TCPServer.new(sock, nil, EventHandler::TCPServer, socket_option_setter, close_callback, @log, @under_plugin_development, block) do |conn|
-          unless conn.closing
-            @_server_mutex.synchronize do
-              @_server_connections << conn
-            end
-          end
+        server = StoppableTCPServer.new(sock, nil, EventHandler::TCPServer, socket_option_setter, close_callback, @log, @under_plugin_development, block) do |conn|
+          server_register_connection(conn)
         end
         server.listen(backlog) if backlog
         server
@@ -232,12 +229,8 @@ module Fluent
         sock = server_create_tcp_socket(shared, bind, port)
         socket_option_setter.call(sock)
         close_callback = ->(conn){ @_server_mutex.synchronize{ @_server_connections.delete(conn) } }
-        server = Coolio::TCPServer.new(sock, nil, EventHandler::TLSServer, context, socket_option_setter, close_callback, @log, @under_plugin_development, block) do |conn|
-          unless conn.closing
-            @_server_mutex.synchronize do
-              @_server_connections << conn
-            end
-          end
+        server = StoppableTCPServer.new(sock, nil, EventHandler::TLSServer, context, socket_option_setter, close_callback, @log, @under_plugin_development, block) do |conn|
+          server_register_connection(conn)
         end
         server.listen(backlog) if backlog
         server
@@ -346,6 +339,7 @@ module Fluent
       def stop
         @_server_mutex.synchronize do
           @_servers.each do |si|
+            si.server.save_loop if si.server.is_a?(StoppableTCPServer)
             si.server.detach if si.server.attached?
             # to refuse more connections: (connected sockets are still alive here)
             si.server.close rescue nil
@@ -366,9 +360,31 @@ module Fluent
         super
       end
 
+      def after_shutdown
+        # A connection attached after EventLoop#after_shutdown detaches the watchers keeps the loop running.
+        # Do not do this in #shutdown. Clients of in_tcp write and close without an ack, so their records would be lost.
+        server_release_detached_loops
+
+        super
+      end
+
+      def server_register_connection(conn)
+        @_server_mutex.synchronize do
+          @_server_connections << conn unless conn.closing
+        end
+      end
+
       def terminate
+        # The loop saved by #stop keeps the event loop alive if #after_shutdown was skipped.
+        server_release_detached_loops
         @_servers = []
         super
+      end
+
+      def server_release_detached_loops
+        @_servers.each do |si|
+          si.server.release_detached_loop if si.server.is_a?(StoppableTCPServer)
+        end
       end
 
       def server_socket_manager_client
@@ -523,6 +539,59 @@ module Fluent
 
         def write(data)
           @sock.send(data, 0, @peeraddr[3], @peeraddr[1])
+        end
+      end
+
+      # #stop detaches and closes the server from another thread, which can happen while the event loop
+      # thread accepts a connection. Such a connection is served on the loop the server was attached to,
+      # like the connections accepted before #stop. Once #after_shutdown starts, it is closed instead.
+      class StoppableTCPServer < Coolio::TCPServer
+        def initialize(*args, &block)
+          super
+          @loop_mutex = Mutex.new
+        end
+
+        # Server#stop calls this before #detach. The other detaches, like the one in
+        # EventLoop#after_shutdown, do not save the loop, so the connection is closed.
+        def save_loop
+          @loop_mutex.synchronize do
+            @detached_loop = evloop if attached?
+          end
+        end
+
+        def release_detached_loop
+          @loop_mutex.synchronize do
+            @detached_loop = nil
+          end
+        end
+
+        protected
+
+        # Coolio::Listener#on_readable, except that it ignores the IOError after #stop closed the listening socket
+        def on_readable
+          socket = begin
+                     Fluent.windows? ? @listen_socket.accept : @listen_socket.accept_nonblock
+                   rescue IOError
+                     raise unless @listen_socket.closed?
+                     return
+                   end
+          on_connection(socket)
+        rescue Errno::EAGAIN, Errno::ECONNABORTED
+        end
+
+        # Coolio::Server#on_connection, except that it uses the loop saved by #save_loop
+        def on_connection(socket)
+          connection = @klass.new(socket, *@args)
+          attached = @loop_mutex.synchronize do
+            target = evloop || @detached_loop
+            connection.attach(target) if target
+          end
+          unless attached
+            socket.close
+            return
+          end
+          connection.__send__(:on_connect)
+          @block.call(connection) if @block
         end
       end
 
