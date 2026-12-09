@@ -239,6 +239,79 @@ EOC
       assert_equal stats['in_root']['emit_size'], stats['in_label']['emit_size']
       assert_operator stats['in_label']['emit_size'], :>, 0
     end
+
+    test 'counts input records when a parser filter emits an error event' do
+      conf = Config.parse(<<-EOC, "(test)", "(test_dir)", true)
+<source>
+  @type test_in
+</source>
+<filter test>
+  @type parser
+  key_name message
+  <parse>
+    @type json
+  </parse>
+</filter>
+<match test>
+  @type test_out
+</match>
+EOC
+      @ra.configure(conf)
+      input = @ra.inputs.first
+      time = Engine.now
+      input.router.emit_array('test', [[time, {'message' => '{"k":"v"}'}], [time, {'message' => 'not json'}]])
+
+      assert_equal [{'k' => 'v'}], @ra.outputs.first.events['test']
+      assert_equal 2, input.statistics['input']['emit_records']
+    end
+
+    test 'does not count fluentd log events as input records' do
+      conf = Config.parse(<<-EOC, "(test)", "(test_dir)", true)
+<source>
+  @type test_in
+</source>
+<match **>
+  @type test_out
+</match>
+EOC
+      @ra.configure(conf)
+      input = @ra.inputs.first
+      input.router.emit('test', Engine.now, {'k' => 'v'})
+
+      log_event_router = FluentLogEventRouter.new(@ra.event_router)
+      log_event_router.start
+      log_event_router.emit_event(['fluent.warn', Engine.now, {'message' => 'internal warning'}])
+      log_event_router.graceful_stop
+
+      assert_equal [{'message' => 'internal warning'}], @ra.outputs.first.events['fluent.warn']
+      assert_equal 1, input.statistics['input']['emit_records']
+    end
+
+    test 'keeps input counts for a cached router after a fluentd log event' do
+      conf = Config.parse(<<-EOC, "(test)", "(test_dir)", true)
+<source>
+  @type test_in
+</source>
+<match **>
+  @type test_out
+</match>
+EOC
+      @ra.configure(conf)
+      input = @ra.inputs.first
+      router = input.router
+      router.emit('test', Engine.now, {'k' => 'v'})
+
+      log_event_router = FluentLogEventRouter.new(@ra.event_router)
+      log_event_router.start
+      log_event_router.emit_event(['fluent.warn', Engine.now, {'message' => 'internal warning'}])
+      log_event_router.graceful_stop
+
+      time = Engine.now
+      router.emit_array('test', [[time, {'k' => 'v2'}], [time, {'k' => 'v3'}]])
+
+      assert_equal [{'message' => 'internal warning'}], @ra.outputs.first.events['fluent.warn']
+      assert_equal 3, input.statistics['input']['emit_records']
+    end
   end
 
   sub_test_case 'start/shutdown' do

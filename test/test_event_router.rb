@@ -345,6 +345,64 @@ class EventRouterTest < ::Test::Unit::TestCase
       end
     end
 
+    sub_test_case 'emit_without_input_metrics' do
+      test 'routes the record without calling the input metrics callback' do
+        event_router.add_rule('test', output)
+        event_router.caller_plugin_id = 'input'
+        callback_events = []
+        event_router.add_metric_callbacks('input', ->(es) { callback_events << es })
+        time = Engine.now
+        record = { 'key' => 'value' }
+
+        event_router.emit_without_input_metrics('test', time, record)
+        assert_empty callback_events
+        assert_equal [record], output.events['test']
+
+        event_router.emit('test', time, record)
+        assert_equal [event(record, time)], callback_events
+      end
+
+      test 'ignores a nil record' do
+        event_router.add_rule('test', output)
+
+        assert_rr do
+          dont_allow(event_router).match.with_any_args
+          event_router.emit_without_input_metrics('test', Engine.now, nil)
+        end
+
+        assert_empty output.events
+        assert_empty emit_handler.events
+      end
+
+      test 'passes the original stream to handle_emits_error when output fails' do
+        event_router.add_rule('test', error_output)
+        time = Engine.now
+        record = { 'key' => 'value' }
+
+        assert_rr do
+          mock(emit_handler).handle_emits_error('test', event(record, time), is_a(RuntimeError))
+          event_router.emit_without_input_metrics('test', time, record)
+        end
+      end
+
+      test 'passes the filtered stream to handle_emits_error when output fails' do
+        filter = Class.new(FluentTestFilter) {
+          def filter_stream(_tag, es); end
+        }.new
+        event_router.add_rule('test', filter)
+        event_router.add_rule('test', error_output)
+
+        time = Engine.now
+        modified_es = event({ 'modified_label' => 'modified_value' }, time)
+
+        assert_rr do
+          stub(filter).filter_stream { modified_es }
+          mock(emit_handler).handle_emits_error('test', modified_es, is_a(RuntimeError))
+          event_router.emit_without_input_metrics('test', time, 'pre_label' => 'pre_value')
+        end
+      end
+    end
+
     sub_test_case 'non-ASCII match with binary tag' do
       test 'matches a valid UTF-8 binary tag against a non-ASCII pattern' do
         tag = 'app.あ'.b

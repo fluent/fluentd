@@ -107,13 +107,25 @@ module Fluent
       end
     end
 
+    def emit_without_input_metrics(tag, time, record)
+      return if record.nil?
+
+      es = OneEventStream.new(time, record)
+      match(tag).emit_events(tag, es)
+    rescue Pipeline::OutputError => e
+      @emit_error_handler.handle_emits_error(tag, e.processed_es, e.internal_error)
+    rescue => e
+      @emit_error_handler.handle_emits_error(tag, es, e)
+    end
+
     def emit_array(tag, array)
       emit_stream(tag, ArrayEventStream.new(array))
     end
 
     def emit_stream(tag, es)
+      callback = find_callback
       match(tag).emit_events(tag, es)
-      if callback = find_callback
+      if callback
         callback.call(es)
       end
     rescue Pipeline::OutputError => e
