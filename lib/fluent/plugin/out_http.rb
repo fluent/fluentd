@@ -156,8 +156,10 @@ module Fluent::Plugin
         # If @endpoint has placeholder as host name, then, @endpoint_host == REPLACED_ENDPOINT_PLACEHOLDER
         endpoint_uri = URI.parse(endpoint)
         @endpoint_host = endpoint_uri.host
-      rescue URI::InvalidURIError => e
-        raise Fluent::ConfigError, "Invalid endpoint URI: #{@endpoint} (#{e.message})"
+      rescue URI::InvalidURIError
+        # Don't use the error message directly even after masking. It has the endpoint in an escaped form,
+        # so masking it may miss the password. Don't keep it as the cause for the same reason.
+        raise Fluent::ConfigError, "Invalid endpoint URI: #{mask_invalid_uri_password(@endpoint)}", cause: nil
       end
 
       if endpoint_uri.userinfo && !endpoint_uri.userinfo.include?(REPLACED_ENDPOINT_PLACEHOLDER)
@@ -165,7 +167,14 @@ module Fluent::Plugin
       end
 
       @http_opt = setup_http_option
-      @proxy_uri = URI.parse(@proxy) if @proxy
+      if @proxy
+        begin
+          @proxy_uri = URI.parse(@proxy)
+        rescue URI::InvalidURIError
+          # Don't use the error message directly or keep it as the cause, for the same reason as the endpoint.
+          raise Fluent::ConfigError, "Invalid proxy URI: #{mask_invalid_uri_password(@proxy).dump}", cause: nil
+        end
+      end
       @formatter = formatter_create
       @content_type = setup_content_type unless @content_type
 
@@ -246,7 +255,7 @@ module Fluent::Plugin
       uri = parse_endpoint(chunk)
       req = create_request(chunk, uri)
 
-      log.debug { "#{@http_method.capitalize} data to #{uri.to_s} with chunk(#{dump_unique_id_hex(chunk.unique_id)})" }
+      log.debug { "#{@http_method.capitalize} data to #{mask_uri_password(uri)} with chunk(#{dump_unique_id_hex(chunk.unique_id)})" }
 
       send_request(uri, req)
     end
@@ -313,9 +322,29 @@ module Fluent::Plugin
       opt
     end
 
+    def mask_uri_password(uri)
+      return uri.to_s unless uri.password
+
+      masked = uri.dup
+      masked.password = 'xxxxxx'
+      masked.to_s
+    end
+
+    # Mask up to the last "@", because we can't know where the password ends in an invalid URI.
+    # It may also mask a part of the host or the path. We choose to mask too much rather than too little.
+    def mask_invalid_uri_password(uri)
+      uri.scrub.sub(%r{\A((?:[^:/?#]+:+/+|//)?+[^:]*:).*@}m, '\\1xxxxxx@')
+    end
+
     def parse_endpoint(chunk)
       endpoint = extract_placeholders(@endpoint, chunk)
-      uri = URI.parse(endpoint)
+      uri = begin
+              URI.parse(endpoint)
+            rescue URI::InvalidURIError
+              # Don't raise UnrecoverableError. Keep the error class to retry the chunk as before.
+              # Don't use the error message directly or keep it as the cause, for the same reason as in #configure.
+              raise URI::InvalidURIError, "Invalid endpoint URI: #{mask_invalid_uri_password(endpoint).dump}", cause: nil
+            end
 
       if @endpoint_host != uri.host
         if @allowed_hosts.empty?
@@ -455,7 +484,7 @@ module Fluent::Plugin
         if @error_response_as_unrecoverable
           raise Fluent::UnrecoverableError, msg
         else
-          log.error "got error response from '#{@http_method.capitalize} #{uri.to_s}' : #{msg}"
+          log.error "got error response from '#{@http_method.capitalize} #{mask_uri_password(uri)}' : #{msg}"
         end
       end
     end

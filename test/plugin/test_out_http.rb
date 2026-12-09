@@ -371,6 +371,94 @@ class HTTPOutputTest < Test::Unit::TestCase
     d.instance_shutdown
   end
 
+  sub_test_case 'password in URI' do
+    def test_error_response_log_masks_password
+      d = create_driver(%[
+        @log_level debug
+        endpoint http://user:secret@127.0.0.1:#{server_port}/404
+        error_response_as_unrecoverable false
+      ])
+      d.run(default_tag: 'test.http', shutdown: false) do
+        test_events.each { |event|
+          d.feed(event)
+        }
+      end
+      logs = d.instance.log.out.logs.join
+      d.instance_shutdown
+      assert_match(%r{got error response from 'Post http://user:xxxxxx@127\.0\.0\.1:#{server_port}/404'}, logs)
+      assert_match(%r{Post data to http://user:xxxxxx@127\.0\.0\.1:#{server_port}/404 with chunk}, logs)
+      assert_not_match(/secret/, logs)
+    end
+
+    def test_invalid_endpoint_error_masks_password
+      error = assert_raise(Fluent::ConfigError) do
+        create_driver(%[endpoint "http://user:secret@127.0.0.1/in valid"])
+      end
+      assert_equal(['Invalid endpoint URI: http://user:xxxxxx@127.0.0.1/in valid', nil], [error.message, error.cause])
+    end
+
+    def test_invalid_proxy_error_masks_password
+      error = assert_raise(Fluent::ConfigError) do
+        create_driver(%[
+          endpoint #{base_endpoint}/test
+          proxy "http://user:secret@127.0.0.1/in valid"
+        ])
+      end
+      assert_equal(['Invalid proxy URI: "http://user:xxxxxx@127.0.0.1/in valid"', nil], [error.message, error.cause])
+    end
+
+    def test_invalid_endpoint_after_placeholders_error_masks_password
+      plugin = create_driver(%[endpoint http://user:secret@127.0.0.1/${tag}]).instance
+      stub(plugin).extract_placeholders { 'http://user:secret@127.0.0.1/in valid' }
+      error = assert_raise(URI::InvalidURIError) do
+        plugin.send(:parse_endpoint, Object.new)
+      end
+      assert_equal(['Invalid endpoint URI: "http://user:xxxxxx@127.0.0.1/in valid"', nil], [error.message, error.cause])
+    end
+
+    def test_invalid_endpoint_after_placeholders_error_escapes_binary
+      plugin = create_driver(%[endpoint http://user:secret@127.0.0.1/${tag}]).instance
+      stub(plugin).extract_placeholders { "http://user:secret@127.0.0.1/a\xFFb".b }
+      error = assert_raise(URI::InvalidURIError) do
+        plugin.send(:parse_endpoint, Object.new)
+      end
+      assert_equal('Invalid endpoint URI: "http://user:xxxxxx@127.0.0.1/a\\xFFb"', error.message)
+    end
+
+    data('password' => ['http://user:secret@example.com/path', 'http://user:xxxxxx@example.com/path'],
+         'empty user name' => ['http://:secret@example.com/', 'http://:xxxxxx@example.com/'],
+         'encoded password' => ['http://user:sec%2Fret@example.com/', 'http://user:xxxxxx@example.com/'],
+         'no password' => ['http://user@example.com:8080/', 'http://user@example.com:8080/'],
+         'no user info' => ['http://example.com:8080/path', 'http://example.com:8080/path'],
+         '@ in path' => ['http://user:secret@example.com:8080/a:b@c', 'http://user:xxxxxx@example.com:8080/a:b@c'],
+         '@ in query' => ['http://example.com/path?a=b:c@d', 'http://example.com/path?a=b:c@d'])
+    def test_mask_uri_password(data)
+      uri, expected = data
+      plugin = create_driver(config).instance
+      assert_equal(expected, plugin.send(:mask_uri_password, URI.parse(uri)))
+    end
+
+    data('space in password' => ['http://user:sec ret@example.com/', 'http://user:xxxxxx@example.com/'],
+         '/ in password' => ['http://user:sec/ret@example.com/', 'http://user:xxxxxx@example.com/'],
+         '? in password' => ['http://user:sec?ret@example.com/', 'http://user:xxxxxx@example.com/'],
+         '# in password' => ['http://user:sec#ret@example.com/', 'http://user:xxxxxx@example.com/'],
+         '@ in password' => ['http://user:sec@ret@example.com/', 'http://user:xxxxxx@example.com/'],
+         '@ in user name' => ['http://me@example.com:secret@example.com/', 'http://me@example.com:xxxxxx@example.com/'],
+         'no password' => ['http://user@example.com/in valid', 'http://user@example.com/in valid'],
+         'newline in password' => ["http://user:sec\nret@example.com/", 'http://user:xxxxxx@example.com/'],
+         'no user info' => ['http://example.com:8080/in valid', 'http://example.com:8080/in valid'],
+         'no scheme' => ['//user:secret@example.com/in valid', '//user:xxxxxx@example.com/in valid'],
+         'one slash' => ['http:/user:secret@example.com/in valid', 'http:/user:xxxxxx@example.com/in valid'],
+         'no scheme and slashes' => ['user:secret@example.com/in valid', 'user:xxxxxx@example.com/in valid'],
+         'no colon after scheme' => ['http//user:secret@example.com/in valid', 'http//user:xxxxxx@example.com/in valid'],
+         'invalid byte' => ["http://user:sec\xFFret@example.com/in valid", 'http://user:xxxxxx@example.com/in valid'])
+    def test_mask_invalid_uri_password(data)
+      uri, expected = data
+      plugin = create_driver(config).instance
+      assert_equal(expected, plugin.send(:mask_invalid_uri_password, uri))
+    end
+  end
+
   sub_test_case 'basic auth' do
     setup do
       FileUtils.mkdir_p(TMP_DIR)
