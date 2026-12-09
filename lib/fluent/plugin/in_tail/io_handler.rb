@@ -112,13 +112,15 @@ module Fluent::Plugin
 
         attr_accessor :shutdown_timeout
 
-        def initialize(watcher, path:, read_lines_limit:, read_bytes_limit_per_second:, max_line_size: nil, log:, open_on_every_update:, encoding: Encoding::ASCII_8BIT, encoding_to_convert: nil, metrics:, &receive_lines)
+        def initialize(watcher, path:, read_lines_limit:, read_bytes_limit_per_second:, max_line_size: nil, log:, open_on_every_update:, encoding: Encoding::ASCII_8BIT, encoding_to_convert: nil, metrics:, open_file: nil, &receive_lines)
           @watcher = watcher
           @path = path
           @read_lines_limit = read_lines_limit
           @read_bytes_limit_per_second = read_bytes_limit_per_second
           @receive_lines = receive_lines
           @open_on_every_update = open_on_every_update
+          @open_file = open_file
+          @link_refused = false
           @encoding = encoding
           @fifo = FIFO.new(encoding, log, max_line_size, encoding_to_convert)
           @lines = []
@@ -315,7 +317,7 @@ module Fluent::Plugin
         end
 
         def open
-          io = Fluent::FileWrapper.open(@path)
+          io = @open_file ? @open_file.call(@path) : Fluent::FileWrapper.open(@path)
           io.seek(@watcher.pe.read_pos + @fifo.reading_bytesize)
           @metrics.opened.inc
           io
@@ -326,6 +328,11 @@ module Fluent::Plugin
           @log.warn "#{e}"
           nil
         rescue Errno::ENOENT
+          nil
+        rescue SymlinkRefusedError
+          # This is tried again on each notification, so log it once.
+          @log.warn "#{@path} is not opened because it is a symbolic link, or is in a directory which is a symbolic link, and follow_symlinks is false." unless @link_refused
+          @link_refused = true
           nil
         end
 
