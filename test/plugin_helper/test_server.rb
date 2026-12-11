@@ -418,6 +418,319 @@ class ServerPluginHelperTest < Test::Unit::TestCase
     ensure
       client_sockets.each(&:close)
     end
+
+    data(
+      'tcp' => [:tcp, {}],
+      'tls' => [:tls, {tls_options: {insecure: true}}],
+    )
+    test 'serves a connection accepted while the server is being stopped' do |(proto, kwargs)|
+      received = Queue.new
+      @d.server_create_connection(:s, @port, proto: proto, **kwargs){|conn| conn.data{|data| received << data } }
+      paused = Queue.new
+      resume = Queue.new
+      result = Queue.new
+      accepted = nil
+      # Let #stop run after the event loop thread creates the connection handler and before it attaches it,
+      # as it can on a busy machine.
+      @d.singleton_class.prepend(Module.new do
+        define_method(:socket_option_set) do |sock, **kwargs|
+          if Thread.current.name == "event_loop" && accepted.nil?
+            accepted = sock
+            paused << true
+            resume.pop
+          end
+          super(sock, **kwargs)
+        end
+      end)
+      @d._servers.first.server.singleton_class.prepend(Module.new do
+        define_method(:on_connection) do |socket|
+          super(socket)
+          result << nil
+        rescue Exception => e
+          result << e
+        end
+      end)
+
+      client = TCPSocket.new("127.0.0.1", @port)
+      # The TLS handshake needs the event loop thread, so write from another thread.
+      writer = Thread.new do
+        io = proto == :tls ? OpenSSL::SSL::SSLSocket.new(client).tap(&:connect) : client
+        io.write("data before stop")
+      end
+      waiting(10){ paused.pop }
+      waiting(10){ @d.stop }
+      resume << true
+
+      assert_nil waiting(10){ result.pop }
+      waiting(10){ writer.join }
+      data = +""
+      waiting(10){ data << received.pop while data.bytesize < "data before stop".bytesize }
+      assert_equal "data before stop", data
+      assert_equal 1, @d.instance_variable_get(:@_server_connections).size
+    ensure
+      resume&.push(true)
+      writer&.kill
+      client&.close
+    end
+
+    test 'serves a connection accepted while the server is being stopped even if #stop is called twice' do
+      received = Queue.new
+      @d.server_create_connection(:s, @port){|conn| conn.data{|data| received << data } }
+      paused = Queue.new
+      resume = Queue.new
+      accepted = nil
+      @d.singleton_class.prepend(Module.new do
+        define_method(:socket_option_set) do |sock, **kwargs|
+          if Thread.current.name == "event_loop" && accepted.nil?
+            accepted = sock
+            paused << true
+            resume.pop
+          end
+          super(sock, **kwargs)
+        end
+      end)
+
+      client = TCPSocket.new("127.0.0.1", @port)
+      client.write("data before stop")
+      waiting(10){ paused.pop }
+      waiting(10) do
+        @d.stop
+        @d.stop
+      end
+      resume << true
+
+      data = +""
+      waiting(10){ data << received.pop while data.bytesize < "data before stop".bytesize }
+      assert_equal "data before stop", data
+    ensure
+      resume&.push(true)
+      client&.close
+    end
+
+    test 'reads a connection set up while the server is being shut down' do
+      received = Queue.new
+      paused = Queue.new
+      resume = Queue.new
+      result = Queue.new
+      # Let the shutdown close the connections while the event loop thread is in the connection callback,
+      # as it can on a busy machine.
+      @d.server_create_connection(:s, @port) do |conn|
+        conn.data{|data| received << data }
+        paused << true
+        resume.pop
+      end
+      @d._servers.first.server.singleton_class.prepend(Module.new do
+        define_method(:on_connection) do |socket|
+          super(socket)
+          result << nil
+        rescue Exception => e
+          result << e
+        end
+      end)
+
+      client = TCPSocket.new("127.0.0.1", @port)
+      client.write("data before shutdown")
+      waiting(10){ paused.pop }
+      waiting(10) do
+        @d.stop
+        @d.before_shutdown
+        @d.shutdown
+      end
+      resume << true
+
+      assert_nil waiting(10){ result.pop }
+      data = +""
+      waiting(10){ data << received.pop while data.bytesize < "data before shutdown".bytesize }
+      assert_equal "data before shutdown", data
+    ensure
+      resume&.push(true)
+      client&.close
+    end
+
+    test 'serves a connection accepted while the server is being stopped and attached after #shutdown' do
+      received = Queue.new
+      @d.server_create_connection(:s, @port){|conn| conn.data{|data| received << data } }
+      paused = Queue.new
+      resume = Queue.new
+      result = Queue.new
+      accepted = nil
+      @d.singleton_class.prepend(Module.new do
+        define_method(:socket_option_set) do |sock, **kwargs|
+          if Thread.current.name == "event_loop" && accepted.nil?
+            accepted = sock
+            paused << true
+            resume.pop
+          end
+          super(sock, **kwargs)
+        end
+      end)
+      @d._servers.first.server.singleton_class.prepend(Module.new do
+        define_method(:on_connection) do |socket|
+          super(socket)
+          result << nil
+        rescue Exception => e
+          result << e
+        end
+      end)
+
+      # Like the clients of in_tcp, write and close without waiting for a reply.
+      client = TCPSocket.new("127.0.0.1", @port)
+      client.write("data before stop")
+      client.close
+      waiting(10){ paused.pop }
+      waiting(10) do
+        @d.stop
+        @d.before_shutdown
+        @d.shutdown
+      end
+      resume << true
+
+      assert_nil waiting(10){ result.pop }
+      data = +""
+      waiting(10){ data << received.pop while data.bytesize < "data before stop".bytesize }
+      assert_equal "data before stop", data
+    ensure
+      resume&.push(true)
+      client&.close
+    end
+
+    test 'closes a connection accepted after #after_shutdown has detached the watchers' do
+      @d.server_create_connection(:s, @port){|conn| conn.data{|data| } }
+      paused = Queue.new
+      resume = Queue.new
+      result = Queue.new
+      @d._servers.first.server.singleton_class.prepend(Module.new do
+        define_method(:on_connection) do |socket|
+          paused << true
+          resume.pop
+          super(socket)
+          result << nil
+        rescue Exception => e
+          result << e
+        end
+      end)
+
+      client = TCPSocket.new("127.0.0.1", @port)
+      waiting(10){ paused.pop }
+      waiting(10) do
+        @d.stop
+        @d.before_shutdown
+        @d.shutdown
+      end
+      after_shutdown = Thread.new { @d.after_shutdown }
+      # EventLoop#after_shutdown sleeps after it has detached the watchers.
+      waiting(10){ sleep 0.01 until after_shutdown.status == "sleep" }
+      resume << true
+
+      assert_nil waiting(10){ result.pop }
+      waiting(10){ after_shutdown.join }
+      assert_true @d.instance_variable_get(:@_server_connections).empty?
+      closed_by_server = begin
+                           waiting(10){ client.read(1) }.nil?
+                         rescue Errno::ECONNRESET, Errno::ECONNABORTED
+                           true
+                         end
+      assert_true closed_by_server
+    ensure
+      resume&.push(true)
+      client&.close
+    end
+
+    test 'lets go of the loop saved by #stop at #terminate if #after_shutdown is skipped' do
+      @d.server_create_connection(:s, @port){|conn| }
+      server = @d._servers.first.server
+      @d.stop
+      @d.before_shutdown
+      @d.shutdown
+      assert_not_nil server.instance_variable_get(:@detached_loop)
+      @d.close
+      @d.terminate
+      assert_nil server.instance_variable_get(:@detached_loop)
+    end
+
+    data(
+      'tcp' => [:tcp, {}],
+      'tls' => [:tls, {tls_options: {insecure: true}}],
+    )
+    test 'ignores the closed listening socket when the server is stopped before accepting a connection' do |(proto, kwargs)|
+      @d.server_create_connection(:s, @port, proto: proto, **kwargs){|conn| conn.data{|data| } }
+      paused = Queue.new
+      resume = Queue.new
+      result = Queue.new
+      # Let #stop close the listening socket before the event loop thread accepts the second connection, as it can on a busy machine.
+      @d._servers.first.server.singleton_class.prepend(Module.new do
+        define_method(:on_readable) do
+          paused << true
+          resume.pop
+          super()
+          result << nil
+        rescue Exception => e
+          result << e
+        end
+      end)
+
+      first_client = TCPSocket.new("127.0.0.1", @port)
+      waiting(10){ paused.pop }
+      resume << true
+      assert_nil waiting(10){ result.pop }
+
+      client = TCPSocket.new("127.0.0.1", @port)
+      waiting(10){ paused.pop }
+      waiting(10){ @d.stop }
+      resume << true
+
+      assert_nil waiting(10){ result.pop }
+    ensure
+      resume&.push(true)
+      first_client&.close
+      client&.close
+    end
+
+    data(
+      'attached' => false,
+      'detached' => true,
+    )
+    test 'raises an IOError from accept while the listening socket is open' do |detach|
+      @d.server_create_connection(:s, @port){|conn| conn.data{|data| } }
+      server = @d._servers.first.server
+      if detach
+        @d.event_loop_detach(server)
+        assert_nil server.evloop
+      end
+      server.instance_variable_get(:@listen_socket).singleton_class.prepend(Module.new do
+        [:accept, :accept_nonblock].each do |name|
+          define_method(name){|*args, **kwargs| raise IOError, "from accept" }
+        end
+      end)
+
+      assert_raise(IOError.new("from accept")) do
+        server.__send__(:on_readable)
+      end
+    end
+
+    test 'raises an IOError from the connection callback even after the server is stopped' do
+      result = Queue.new
+      @d.server_create_connection(:s, @port) do |conn|
+        @d._servers.first.server.close
+        conn.close
+        raise IOError, "from the connection callback"
+      end
+      @d._servers.first.server.singleton_class.prepend(Module.new do
+        define_method(:on_readable) do
+          super()
+          result << nil
+        rescue Exception => e
+          result << e
+        end
+      end)
+
+      client = TCPSocket.new("127.0.0.1", @port)
+      error = waiting(10){ result.pop }
+      assert_kind_of IOError, error
+      assert_equal "from the connection callback", error.message
+    ensure
+      client&.close
+    end
   end
 
   sub_test_case '#server_create' do
