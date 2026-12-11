@@ -368,23 +368,11 @@ module Fluent
         super
       end
 
-      def server_register_connection(conn)
-        @_server_mutex.synchronize do
-          @_server_connections << conn unless conn.closing
-        end
-      end
-
       def terminate
         # The loop saved by #stop keeps the event loop alive if #after_shutdown was skipped.
         server_release_detached_loops
         @_servers = []
         super
-      end
-
-      def server_release_detached_loops
-        @_servers.each do |si|
-          si.server.release_detached_loop if si.server.is_a?(StoppableTCPServer)
-        end
       end
 
       def server_socket_manager_client
@@ -422,6 +410,20 @@ module Fluent
         # close-on-exec is set by default in Ruby 2.0 or later (, and it's unavailable on Windows)
         sock.fcntl(Fcntl::F_SETFL, Fcntl::O_NONBLOCK) # nonblock
         sock
+      end
+
+      private
+
+      def server_register_connection(conn)
+        @_server_mutex.synchronize do
+          @_server_connections << conn unless conn.closing
+        end
+      end
+
+      def server_release_detached_loops
+        @_servers.each do |si|
+          si.server.release_detached_loop if si.server.is_a?(StoppableTCPServer)
+        end
       end
 
       # Use string "?" for port, not integer or nil. "?" is clear than -1 or nil in the log.
