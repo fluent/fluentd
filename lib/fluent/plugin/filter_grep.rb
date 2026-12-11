@@ -182,7 +182,21 @@ module Fluent::Plugin
 
     Expression = Struct.new(:key, :pattern) do
       def match?(record)
-        ::Fluent::StringUtil.match_regexp(pattern, key.call(record).to_s)
+        value = key.call(record).to_s
+        begin
+          ::Fluent::StringUtil.match_regexp(pattern, value)
+        rescue Encoding::CompatibilityError
+          # in_tcp and in_tail pass lines on as binary strings, so a record value can be
+          # one. A UTF-8 pattern, such as one with \p{Alpha}, can't match a binary value
+          # that has non-ASCII bytes. Retry with a UTF-8 copy when those bytes are valid
+          # UTF-8, as RegexpParser#parse does. Other incompatible input still raises.
+          raise unless value.encoding == Encoding::ASCII_8BIT && pattern.encoding == Encoding::UTF_8
+
+          utf8_value = value.dup.force_encoding(Encoding::UTF_8)
+          raise unless utf8_value.valid_encoding?
+
+          ::Fluent::StringUtil.match_regexp(pattern, utf8_value)
+        end
       end
     end
   end
