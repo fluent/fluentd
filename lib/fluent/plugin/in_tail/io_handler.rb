@@ -110,9 +110,102 @@ module Fluent::Plugin
         SHUTDOWN_TIMEOUT = 5
         ASYNC_PENDING = :async_pending
 
+        class ReadBytesLimitState
+          attr_writer :on_empty
+
+          def initialize
+            @start_reading_time = nil
+            @number_bytes_read = 0
+            @readers = []
+            @watchers = []
+            @mutex = Mutex.new
+          end
+
+          def add_watcher(watcher)
+            @mutex.synchronize do
+              @watchers << watcher unless @watchers.include?(watcher)
+            end
+          end
+
+          def delete_watcher(watcher)
+            empty = @mutex.synchronize do
+              @watchers.delete(watcher)
+              empty_without_lock?
+            end
+            @on_empty.call if empty && @on_empty
+          end
+
+          def register_reader(reader)
+            @mutex.synchronize do
+              @readers << reader unless @readers.include?(reader)
+            end
+          end
+
+          def unregister_reader(reader)
+            empty = @mutex.synchronize do
+              @readers.delete(reader)
+              empty_without_lock?
+            end
+            @on_empty.call if empty && @on_empty
+          end
+
+          def start_reading
+            @mutex.synchronize do
+              @start_reading_time ||= Fluent::Clock.now
+            end
+          end
+
+          def add_bytes(bytes)
+            @mutex.synchronize do
+              @number_bytes_read += bytes
+            end
+          end
+
+          def limit_reached?(limit, reader, log: nil, path: nil, priority: true)
+            return false if limit < 0
+
+            @mutex.synchronize do
+              if window_expired?
+                reset_window
+                return false
+              end
+
+              active_reader = @readers.find { |registered_reader| !registered_reader.drained? }
+              return true if priority && reader && active_reader && active_reader != reader
+              return false if @number_bytes_read < limit
+
+              @start_reading_time ||= Fluent::Clock.now
+              time_spent_reading = Fluent::Clock.now - @start_reading_time
+              log&.debug("time_spent_reading: #{time_spent_reading} #{path}")
+
+              if time_spent_reading < 1
+                true
+              else
+                reset_window
+                false
+              end
+            end
+          end
+
+          private
+
+          def empty_without_lock?
+            @readers.empty? && @watchers.empty?
+          end
+
+          def window_expired?
+            @start_reading_time && Fluent::Clock.now - @start_reading_time >= 1
+          end
+
+          def reset_window
+            @start_reading_time = nil
+            @number_bytes_read = 0
+          end
+        end
+
         attr_accessor :shutdown_timeout
 
-        def initialize(watcher, path:, read_lines_limit:, read_bytes_limit_per_second:, max_line_size: nil, log:, open_on_every_update:, encoding: Encoding::ASCII_8BIT, encoding_to_convert: nil, metrics:, &receive_lines)
+        def initialize(watcher, path:, read_lines_limit:, read_bytes_limit_per_second:, read_bytes_limit_state: nil, shared_read_bytes_limit: false, max_line_size: nil, log:, open_on_every_update:, encoding: Encoding::ASCII_8BIT, encoding_to_convert: nil, metrics:, &receive_lines)
           @watcher = watcher
           @path = path
           @read_lines_limit = read_lines_limit
@@ -125,12 +218,15 @@ module Fluent::Plugin
           @io = nil
           @notify_mutex = Mutex.new
           @log = log
-          @start_reading_time = nil
-          @number_bytes_read = 0
+          @read_bytes_limit_state = read_bytes_limit_state || ReadBytesLimitState.new
+          @shared_read_bytes_limit = shared_read_bytes_limit
+          @read_bytes_limit_state.register_reader(self) if @shared_read_bytes_limit
           @shutdown_start_time = nil
           @shutdown_timeout = SHUTDOWN_TIMEOUT
           @shutdown_mutex = Mutex.new
           @eof = false
+          @discarded = false
+          @read_error = false
           @metrics = metrics
           @async_pending = false
           @notify_pending = false
@@ -161,6 +257,14 @@ module Fluent::Plugin
             @io = nil
             @metrics.closed.inc
           end
+        end
+
+        def discard
+          return if @discarded
+
+          @discarded = true
+          close
+          @read_bytes_limit_state.unregister_reader(self)
         end
 
         def opened?
@@ -208,20 +312,10 @@ module Fluent::Plugin
         private
 
         def limit_bytes_per_second_reached?
-          return false if @read_bytes_limit_per_second < 0 # not enabled by conf
-          return false if @number_bytes_read < @read_bytes_limit_per_second
+          return false if @shared_read_bytes_limit && @watcher.detached? && @watcher.rotate_wait?
 
-          @start_reading_time ||= Fluent::Clock.now
-          time_spent_reading = Fluent::Clock.now - @start_reading_time
-          @log.debug("time_spent_reading: #{time_spent_reading} #{ @watcher.path}")
-
-          if time_spent_reading < 1
-            true
-          else
-            @start_reading_time = nil
-            @number_bytes_read = 0
-            false
-          end
+          priority = @shutdown_mutex.synchronize { @shutdown_start_time.nil? }
+          @read_bytes_limit_state.limit_reached?(@read_bytes_limit_per_second, self, log: @log, path: @watcher.path, priority: priority)
         end
 
         def should_shutdown_now?
@@ -242,7 +336,12 @@ module Fluent::Plugin
           # A notification may arrive while a rejected batch is waiting for capacity.
           @pending_read_more = true unless @lines.empty?
 
-          if limit_bytes_per_second_reached? || group_watcher&.limit_lines_reached?(@path)
+          byte_limit_reached = limit_bytes_per_second_reached?
+          if byte_limit_reached || group_watcher&.limit_lines_reached?(@path)
+            if byte_limit_reached && @shared_read_bytes_limit
+              preserve_io
+              @eof = false unless eof_current?
+            end
             @metrics.throttled.inc
             return
           end
@@ -256,12 +355,12 @@ module Fluent::Plugin
               if !io.nil? && @lines.empty?
                 begin
                   while true
-                    @start_reading_time ||= Fluent::Clock.now
+                    @read_bytes_limit_state.start_reading
                     group_watcher&.update_reading_time(@path)
 
                     data = io.readpartial(BYTES_TO_READ, iobuf)
                     @eof = false
-                    @number_bytes_read += data.bytesize
+                    @read_bytes_limit_state.add_bytes(data.bytesize)
                     @fifo << data
 
                     n_lines_before_read = @lines.size
@@ -314,6 +413,28 @@ module Fluent::Plugin
           end
         end
 
+        def preserve_io
+          @io = open if @io.nil?
+        rescue WatcherSetupError => e
+          close
+          @eof = true
+          raise e
+        rescue
+          @log.error $!.to_s
+          @log.error_backtrace
+          close
+          @eof = true
+        end
+
+        def eof_current?
+          return false unless @eof
+          return true unless @io && !@io.closed?
+
+          @io.stat.size <= @io.pos
+        rescue
+          false
+        end
+
         def open
           io = Fluent::FileWrapper.open(@path)
           io.seek(@watcher.pe.read_pos + @fifo.reading_bytesize)
@@ -330,6 +451,8 @@ module Fluent::Plugin
         end
 
         def with_io
+          return if @read_error
+
           if @open_on_every_update
             io = open
             begin
@@ -345,12 +468,14 @@ module Fluent::Plugin
         rescue WatcherSetupError => e
           close
           @eof = true
+          @read_error = true if @shared_read_bytes_limit
           raise e
         rescue
           @log.error $!.to_s
           @log.error_backtrace
           close
           @eof = true
+          @read_error = true if @shared_read_bytes_limit
         end
       end
 
@@ -376,6 +501,13 @@ module Fluent::Plugin
 
         def eof?
           true
+        end
+
+        def eof_since?(time)
+          true
+        end
+
+        def discard
         end
 
         def drained?
