@@ -1184,6 +1184,95 @@ class ServerPluginHelperTest < Test::Unit::TestCase
       end
     end
 
+    data(
+      'without sock' => 1,
+      'with sock' => 2,
+    )
+    test 'does not lose a datagram when #stop closes the socket while the event loop thread reads it' do |arity|
+      omit "A dup of a socket cannot read on Windows" if Fluent.windows?
+
+      lost = []
+      # The timing cannot be fully controlled from Ruby, so try it many times.
+      200.times do |i|
+        sock = UDPSocket.new
+        sock.bind("127.0.0.1", 0)
+        sock.fcntl(Fcntl::F_SETFL, Fcntl::O_NONBLOCK)
+        # Like the socket of the new worker in a zero-downtime restart, this keeps the socket open.
+        other = sock.dup
+        received = []
+        callback = arity == 1 ? ->(data){ received << data } : ->(data, _sock){ received << data }
+        server = Fluent::PluginHelper::Server::EventHandler::UDPServer.new(sock, 128, 0, true, @d.log, true, &callback)
+        main_waiting = false
+        reading = false
+        # Let the main thread close the socket just as the reader thread reads it.
+        sock.singleton_class.prepend(Module.new do
+          [:recv, :recv_nonblock, :recvfrom, :recvfrom_nonblock].each do |name|
+            define_method(name) do |*args, **kwargs|
+              Thread.pass until main_waiting
+              reading = true
+              super(*args, **kwargs)
+            end
+          end
+        end)
+
+        client = UDPSocket.new
+        client.send("data#{i}", 0, "127.0.0.1", sock.addr[1])
+        assert_not_nil IO.select([sock], nil, nil, 5)
+        reader = Thread.new{ server.__send__(:on_readable) }
+        main_waiting = true
+        Thread.pass until reading || !reader.alive?
+        server.close
+        reader.join
+
+        left = []
+        begin
+          left << other.recv_nonblock(128)
+        rescue IO::WaitReadable
+        end
+        lost << i if received.empty? && left.empty?
+      ensure
+        reader&.kill
+        client&.close
+        other&.close
+        sock&.close
+      end
+      assert_equal [], lost
+    end
+
+    data(
+      'without sock' => 1,
+      'with sock' => 2,
+    )
+    test 'does not wait for the next datagram when another worker has read the datagram first' do |arity|
+      sock = UDPSocket.new
+      sock.bind("127.0.0.1", 0)
+      sock.fcntl(Fcntl::F_SETFL, Fcntl::O_NONBLOCK)
+      received = []
+      callback = arity == 1 ? ->(data){ received << data } : ->(data, _sock){ received << data }
+      server = Fluent::PluginHelper::Server::EventHandler::UDPServer.new(sock, 128, 0, true, @d.log, true, &callback)
+
+      # The event loop calls #on_readable with nothing to read in this case.
+      reader = Thread.new{ server.__send__(:on_readable) }
+      assert_not_nil reader.join(5)
+      assert_equal [], received
+    ensure
+      reader&.kill
+      sock&.close
+    end
+
+    test 'reads data with flags: nil' do
+      received = ""
+      port = unused_port(protocol: :udp)
+      @d.server_create_udp(:s, port, max_bytes: 128, flags: nil) do |data|
+        received << data
+      end
+      open_client(:udp, "127.0.0.1", port) do |sock|
+        sock.write("yay\n")
+      end
+      waiting(10){ sleep 0.1 until received.bytesize == 4 }
+      assert_equal "yay\n", received
+    end
+
     sub_test_case 'over max_bytes' do
       data("cut off on Non-Windows", { max_bytes: 32, records: ["a" * 40], expected: ["a" * 32] }, keep: true) unless Fluent.windows?
       data("drop on Windows", { max_bytes: 32, records: ["a" * 40], expected: [] }, keep: true) if Fluent.windows?
