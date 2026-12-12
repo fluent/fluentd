@@ -75,7 +75,7 @@ module Fluent::Plugin
             if info.nil?
               yield nil, nil, nil, ret
             else
-              yield info.chunk_id, info.node, info.sock, ret, info.send_failed
+              yield info.chunk_id, info.node, info.sock, ret, info.send_failed, info.write_id
             end
           end
         rescue => e
@@ -84,25 +84,25 @@ module Fluent::Plugin
         end
       end
 
-      ACKWaitingSockInfo = Struct.new(:sock, :chunk_id, :chunk_id_base64, :node, :expired_time, :send_failed, :unpacker) do
+      ACKWaitingSockInfo = Struct.new(:sock, :chunk_id, :chunk_id_base64, :node, :expired_time, :send_failed, :unpacker, :write_id) do
         def expired?(now)
           expired_time < now
         end
       end
 
-      Ack = Struct.new(:chunk_id, :node, :handler) do
+      Ack = Struct.new(:chunk_id, :node, :handler, :write_id) do
         def enqueue(sock, send_failed: false)
-          handler.enqueue(node, sock, chunk_id, send_failed: send_failed)
+          handler.enqueue(node, sock, chunk_id, send_failed: send_failed, write_id: write_id)
         end
       end
 
-      def create_ack(chunk_id, node)
-        Ack.new(chunk_id, node, self)
+      def create_ack(chunk_id, node, write_id: nil)
+        Ack.new(chunk_id, node, self, write_id)
       end
 
-      def enqueue(node, sock, cid, send_failed: false)
+      def enqueue(node, sock, cid, send_failed: false, write_id: nil)
         # Each pending ack has its own unpacker, so bytes of a connection are never read as the ack of another one.
-        info = ACKWaitingSockInfo.new(sock, cid, Base64.encode64(cid), node, Fluent::Clock.now + @timeout, send_failed, Fluent::MessagePackFactory.msgpack_unpacker)
+        info = ACKWaitingSockInfo.new(sock, cid, Base64.encode64(cid), node, Fluent::Clock.now + @timeout, send_failed, Fluent::MessagePackFactory.msgpack_unpacker, write_id)
         @mutex.synchronize do
           @ack_waitings << info
         end

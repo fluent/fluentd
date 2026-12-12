@@ -389,7 +389,8 @@ module Fluent::Plugin
         return
       end
       tag = chunk.metadata.tag
-      service_discovery_select_service { |node| node.send_data(tag, chunk) }
+      write_id = dequeued_chunk_write_id(chunk.unique_id)
+      service_discovery_select_service { |node| node.send_data(tag, chunk, write_id: write_id) }
       last_ack if @require_ack_response && @suspend_flush
     end
 
@@ -467,6 +468,15 @@ module Fluent::Plugin
 
     private
 
+    def dequeued_chunk_write_id(chunk_id)
+      output = @as_secondary ? @primary_instance : self
+      return nil unless output.dequeued_chunks_mutex && output.dequeued_chunks
+
+      output.dequeued_chunks_mutex.synchronize do
+        output.dequeued_chunks.reverse_each.find{ |info| info.chunk_id == chunk_id }&.write_id
+      end
+    end
+
     # SO_LINGER of 0 seconds discards the data that is not sent yet when the socket is closed.
     def transfer_linger_timeout
       @send_timeout.positive? ? [@send_timeout.to_i, 1].max : nil
@@ -539,7 +549,7 @@ module Fluent::Plugin
     end
 
     def ack_check(select_interval)
-      @ack_handler.collect_response(select_interval) do |chunk_id, node, sock, result, send_failed|
+      @ack_handler.collect_response(select_interval) do |chunk_id, node, sock, result, send_failed, write_id|
         case result
         when AckHandler::Result::SUCCESS
           @connection_manager.close(sock)
@@ -551,7 +561,7 @@ module Fluent::Plugin
           # could later be read against a chunk sent on the reused socket (#4057).
           @connection_manager.discard(sock)
           node&.disable!
-          rollback_write(chunk_id, update_retry: false) if chunk_id && !send_failed
+          rollback_write(chunk_id, update_retry: false, write_id: write_id) if chunk_id && !send_failed
         when AckHandler::Result::CHUNKID_UNMATCHED
           # The ack read from this socket belongs to a different chunk than the
           # one tracked for it: the keepalive connection's ack stream is out of
@@ -559,13 +569,13 @@ module Fluent::Plugin
           # Discard the socket so the following acks are not each offset by one,
           # which would otherwise flood the log with mismatch warnings (#4057).
           @connection_manager.discard(sock)
-          rollback_write(chunk_id, update_retry: false) unless send_failed
+          rollback_write(chunk_id, update_retry: false, write_id: write_id) unless send_failed
         else
           @connection_manager.close(sock)
           log.warn("BUG: invalid status #{result} #{chunk_id}")
 
           if chunk_id && !send_failed
-            rollback_write(chunk_id, update_retry: false)
+            rollback_write(chunk_id, update_retry: false, write_id: write_id)
           end
         end
       end
@@ -754,8 +764,8 @@ module Fluent::Plugin
 
       private :write_with_timeout, :raise_send_timeout
 
-      def send_data(tag, chunk)
-        ack = @ack_handler && @ack_handler.create_ack(chunk.unique_id, self)
+      def send_data(tag, chunk, write_id: nil)
+        ack = @ack_handler && @ack_handler.create_ack(chunk.unique_id, self, write_id: write_id)
         connect(nil, ack: ack) do |sock, ri|
           ensure_established_connection(sock, ri)
           send_data_actual(sock, tag, chunk)
