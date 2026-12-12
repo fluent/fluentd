@@ -128,6 +128,39 @@ class IntailIOHandlerTest < Test::Unit::TestCase
     handler&.close
   end
 
+  test 'a rejected batch retry keeps its per-path share when the group total is used' do
+    text = "line\n"
+    @file.write(text)
+    @file.close
+    watcher = create_watcher
+    group_watcher = Fluent::Plugin::TailInput::GroupWatcher.new(60, 10)
+    watcher.group_watcher = group_watcher
+    group_watcher.add(@file.path, watcher)
+    other_path = "#{@file.path}.other"
+    group_watcher.add(other_path, Object.new)
+    calls = 0
+    handler = Fluent::Plugin::TailInput::TailWatcher::IOHandler.new(
+      watcher, path: @file.path, read_lines_limit: 100, read_bytes_limit_per_second: -1,
+      log: $log, open_on_every_update: false, metrics: @metrics
+    ) do
+      calls += 1
+      calls > 1
+    end
+
+    handler.on_notify
+    assert_equal(1, calls)
+    assert_equal(0, watcher.pe.read_pos)
+
+    group_watcher.update_reading_time(other_path)
+    group_watcher.update_lines_read(other_path, 10)
+    handler.on_notify
+
+    assert_equal(2, calls)
+    assert_equal(text.bytesize, watcher.pe.read_pos)
+  ensure
+    handler&.close
+  end
+
   test 'a notification while an EOF batch is parked resumes reads after completion' do
     @file.write("first\n")
     @file.close
