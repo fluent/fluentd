@@ -56,6 +56,7 @@ module Fluent::Plugin
         @dir_watcher_start_dir = nil
         @dir_watcher_limit_exceeded = false
         @truncated_dir_patterns = {}
+        @refused_symlinks = {}
         # The event loop schedules refreshes; shutdown detaches the pending
         # timer from another thread. Protect only this scheduling state.
         @refresh_request_mutex = Mutex.new
@@ -129,7 +130,169 @@ module Fluent::Plugin
                  end
           use_glob?(path) ? Dir.glob(path) : path
         }.flatten.uniq
-        paths - excluded
+        paths -= excluded
+        @follow_symlinks ? paths : reject_symlinks(paths)
+      end
+
+      # The root directory and the components of a path, like #dir_path_parts,
+      # without `.' and empty components, so that `*.log', `./*.log' and
+      # `dir//*.log' are counted in the same way as the paths which they match.
+      def link_check_parts(path)
+        root, components = dir_path_parts(path.valid_encoding? ? path : path.b)
+        [root, components.reject { |component| component == '.' || component.empty? }]
+      end
+
+      # The leading directories of each path of the configuration which are
+      # written as they are: the ones before the first wildcard and the first
+      # time format. A link is followed there. They do not change with time.
+      def literal_dir_prefixes
+        @literal_dir_prefixes ||= begin
+          date = Fluent::EventTime.now
+          @paths.map { |path|
+            expanded = if @path_timezone
+                         @path_formatters[path].call(date)
+                       else
+                         date.to_time.strftime(path)
+                       end
+            glob = use_glob?(expanded)
+            configured = link_check_parts(File.dirname(path))[1]
+            root, current = link_check_parts(File.dirname(expanded))
+            size = current.each_index.find { |index|
+              configured[index] != current[index] || (glob && WILDCARD_CHARS.match?(current[index]))
+            } || current.size
+            name = File.basename(expanded)
+            fixed = size == current.size && File.basename(path) == name && !(glob && WILDCARD_CHARS.match?(name))
+            # A path without a wildcard or a time format names only itself.
+            [root, current.first(size), fixed ? expanded : nil]
+          }
+        end
+      end
+
+      # When several paths of the configuration cover a path, the one which names
+      # the least of it decides, because the names below a wildcard are not fixed.
+      def link_check_depth(path, prefixes)
+        root, components = link_check_parts(path)
+        components.pop
+        prefixes.filter_map { |prefix_root, literal, fixed|
+          next if fixed && fixed.b != path.b
+          literal.size if prefix_root == root && same_names?(components.first(literal.size), literal)
+        }.min || 0
+      end
+
+      # Dir.glob of macOS and Windows gives the case of a name as it is stored.
+      def same_names?(names, written)
+        names.size == written.size && names.zip(written).all? { |name, written_name|
+          Fluent.macos? || Fluent.windows? ? name.b.casecmp?(written_name.b) : name.b == written_name.b
+        }
+      end
+
+      def symlink_below?(path, depth)
+        current, components = link_check_parts(path)
+        components.each_with_index.any? { |component, index|
+          current = File.join(current, component)
+          index >= depth && File.lstat(current).symlink?
+        }
+      end
+
+      def reject_symlinks(paths)
+        prefixes = literal_dir_prefixes
+        refused = {}
+        paths = paths.reject { |path|
+          linked = begin
+                     symlink_below?(path, link_check_depth(path, prefixes))
+                   rescue SystemCallError
+                     # The path may be missing now. #open_without_symlinks decides when it is opened.
+                     false
+                   end
+          next false unless linked
+
+          # The same path comes twice when two paths of the configuration match it.
+          unless @refused_symlinks.key?(path) || refused.key?(path)
+            log.warn "#{path} is a symbolic link, or is in a directory which is a symbolic link. It is excluded because follow_symlinks is false."
+          end
+          refused[path] = true
+        }
+        @refused_symlinks = refused
+        paths
+      end
+
+      # The watcher of a path which became a link takes the inode of the file
+      # which the link points to, but never opens it. Detach it, so that the
+      # file is watched under its own path.
+      def detach_refused_link_watchers(existence_paths_hash, target_paths_hash)
+        existence_paths_hash.delete_if { |ino, existing|
+          target = target_paths_hash[ino]
+          next false unless target && target.path != existing.path && @refused_symlinks.key?(existing.path)
+
+          tw = @tails.delete(existing.path)
+          if tw
+            tw.unwatched = true
+            detach_watcher(tw, ino)
+          end
+          true
+        }
+      end
+
+      # A path can become a link after it was found, so it is checked here
+      # again. A component can also change between this check and the open, so
+      # the opened file is checked too.
+      def open_without_symlinks(path)
+        prefixes = literal_dir_prefixes
+        depth = link_check_depth(path, prefixes)
+        raise SymlinkRefusedError, path if symlink_below?(path, depth)
+
+        io = if defined?(File::NOFOLLOW) && !Fluent.windows?
+               begin
+                 File.open(path, File::RDONLY | File::NOFOLLOW)
+               rescue *NOFOLLOW_ERRORS
+                 raise SymlinkRefusedError, path
+               end
+             else
+               Fluent::FileWrapper.open(path)
+             end
+        verified = false
+        begin
+          raise SymlinkRefusedError, path unless opened_without_symlinks?(io, path, depth)
+          verified = true
+          io
+        ensure
+          io.close unless verified
+        end
+      end
+
+      def opened_without_symlinks?(io, path, depth)
+        opened_path = path_of_opened_file(io)
+        if opened_path
+          # The system gives the path of the file without links. So it must be
+          # the path with only its leading directories resolved.
+          root, components = link_check_parts(path)
+          expected = File.expand_path(File.join(File.realpath(File.join(root, *components.first(depth))), *components.drop(depth)))
+          # O_NOFOLLOW has checked the file itself, and the file may be renamed
+          # by a rotation after the open. So compare only the directories.
+          File.dirname(opened_path).b == File.dirname(expected).b
+        else
+          # This is not complete: a directory can be a link only at the time of the open.
+          !symlink_below?(path, depth) && same_file?(io, path)
+        end
+      end
+
+      # FreeBSD gives EMLINK and NetBSD gives EFTYPE for a link with O_NOFOLLOW.
+      NOFOLLOW_ERRORS = [Errno::ELOOP, Errno::EMLINK, (Errno::EFTYPE if defined?(Errno::EFTYPE))].compact.freeze
+
+      def path_of_opened_file(io)
+        File.readlink("/proc/self/fd/#{io.fileno}") if Fluent.linux?
+      rescue SystemCallError
+        nil
+      end
+
+      def same_file?(io, path)
+        if Fluent.windows?
+          Fluent::FileWrapper.stat(path).ino == io.ino
+        else
+          opened = io.stat
+          named = File.lstat(path)
+          opened.dev == named.dev && opened.ino == named.ino
+        end
       end
 
       def expand_paths
@@ -186,6 +349,7 @@ module Fluent::Plugin
       def refresh_watchers_raw
         target_paths_hash = expand_paths
         existence_paths_hash = existence_path
+        detach_refused_link_watchers(existence_paths_hash, target_paths_hash) if @follow_inodes && !@follow_symlinks
 
         log.debug {
           target_paths_str = target_paths_hash.collect { |key, target_info| target_info.path }.join(",")

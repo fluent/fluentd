@@ -58,6 +58,8 @@ module Fluent::Plugin
       end
     end
 
+    class SymlinkRefusedError < StandardError; end
+
     def initialize
       super
       @paths = []
@@ -133,6 +135,8 @@ module Fluent::Plugin
     config_param :path_timezone, :string, default: nil
     desc 'Follow inodes instead of following file names. Guarantees more stable delivery and allows to use * in path pattern with rotating files'
     config_param :follow_inodes, :bool, default: false
+    desc 'Follow symbolic links in path. If false, a link is followed only at the leading directories of path before the first wildcard or time format. If several paths contain a file in those directories, the path with the fewest of them decides, and a path without a wildcard or a time format counts only for itself.'
+    config_param :follow_symlinks, :bool, default: true
     desc 'Maximum length of line. The longer line is just skipped.'
     config_param :max_line_size, :size, default: nil
 
@@ -664,6 +668,7 @@ module Fluent::Plugin
         metrics: @metrics,
         max_line_size: @max_line_size,
       }
+      opts[:open_file] = method(:open_without_symlinks) unless @follow_symlinks
       unless @encoding.nil?
         if @from_encoding.nil?
           opts[:encoding] = @encoding
