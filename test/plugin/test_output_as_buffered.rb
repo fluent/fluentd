@@ -980,7 +980,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       Timecop.freeze( Time.parse('2016-04-13 14:04:06 +0900') )
 
       @i.enqueue_thread_wait
-      waiting(4){ sleep 0.1 until @i.write_count > 1 }
+      waiting(4){ sleep 0.1 until @i.write_count > 1 && metachecks.size >= 9 }
 
       assert{ @i.buffer.stage.size == 1 && @i.write_count == 2 }
 
@@ -1215,7 +1215,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       @i.flush_thread_wakeup
 
       waiting(4) do
-        Thread.pass until @i.write_count > 0
+        Thread.pass until @i.write_count > 0 && ary.size >= 5
       end
 
       assert{ @i.buffer.stage.size == 2 }
@@ -1243,7 +1243,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       assert{ @i.buffer.stage.size == 0 }
 
       waiting(4) do
-        Thread.pass until @i.write_count > 2
+        Thread.pass until @i.write_count > 2 && metachecks.size >= 11
       end
 
       assert{ @i.buffer.stage.size == 0 && @i.write_count == 3 }
@@ -1306,7 +1306,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       @i.flush_thread_wakeup
 
       waiting(4) do
-        Thread.pass until @i.write_count > 0
+        Thread.pass until @i.write_count > 0 && ary.size >= 5
       end
 
       assert{ @i.buffer.stage.size == 2 }
@@ -1427,7 +1427,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       @i.flush_thread_wakeup
 
       waiting(4) do
-        Thread.pass until @i.write_count > 0
+        Thread.pass until @i.write_count > 0 && ary.size >= 5
       end
 
       assert{ @i.buffer.stage.size == 3 }
@@ -1459,7 +1459,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       assert{ @i.buffer.stage.size == 0 }
 
       waiting(4) do
-        Thread.pass until @i.write_count > 1
+        Thread.pass until @i.write_count > 3 && metachecks.size >= 11
       end
 
       assert{ @i.buffer.stage.size == 0 && @i.write_count == 4 }
@@ -1516,7 +1516,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       @i.flush_thread_wakeup
 
       waiting(4) do
-        Thread.pass until @i.write_count > 0
+        Thread.pass until @i.write_count > 0 && ary.size >= 5
       end
 
       assert{ @i.buffer.stage.size == 3 }
@@ -1673,7 +1673,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       @i.flush_thread_wakeup
 
       waiting(4) do
-        Thread.pass until @i.write_count > 0
+        Thread.pass until @i.write_count > 0 && ary.size >= 5
       end
 
       assert{ @i.buffer.stage.size == 2 }
@@ -1709,7 +1709,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       assert{ @i.buffer.stage.size == 0 }
 
       waiting(4) do
-        Thread.pass until @i.write_count > 1
+        Thread.pass until @i.write_count > 2 && metachecks.size >= 11
       end
 
       assert{ @i.buffer.stage.size == 0 && @i.write_count == 3 }
@@ -1792,7 +1792,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       @i.flush_thread_wakeup
 
       waiting(4) do
-        Thread.pass until @i.write_count > 0
+        Thread.pass until @i.write_count > 0 && ary.size >= 5
       end
 
       assert{ @i.buffer.stage.size == 2 }
@@ -1828,7 +1828,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       assert{ @i.buffer.stage.size == 0 }
 
       waiting(4) do
-        Thread.pass until @i.write_count > 2
+        Thread.pass until @i.write_count > 2 && metachecks.size >= 11
       end
 
       assert{ @i.buffer.stage.size == 0 && @i.write_count == 3 }
@@ -1855,7 +1855,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       @i.flush_thread_wakeup
 
       waiting(4) do
-        Thread.pass until @i.write_count > 3
+        Thread.pass until @i.write_count > 3 && ary.size >= 14
       end
 
       assert{ @i.write_count == 4 }
@@ -1877,6 +1877,8 @@ class BufferedOutputTest < Test::Unit::TestCase
       waiting(4) do
         Thread.pass until @i.rollback_count == 4
       end
+      # try_rollback_write counts a rollback before it updates the retry state, both under @dequeued_chunks_mutex.
+      @i.dequeued_chunks_mutex.synchronize {}
 
       assert{ chunks[0...3].all?{|c| !c.empty? } }
 
@@ -1887,7 +1889,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       @i.flush_thread_wakeup
 
       waiting(4) do
-        Thread.pass until @i.write_count == 7
+        Thread.pass until @i.write_count == 7 && ary.size >= 11
       end
 
       assert{ @i.write_count == 7 }
@@ -1953,7 +1955,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       @i.flush_thread_wakeup
 
       waiting(4) do
-        Thread.pass until @i.write_count > 0
+        Thread.pass until @i.write_count > 0 && ary.size >= 5
       end
 
       assert{ @i.buffer.stage.size == 2 }
@@ -1989,7 +1991,7 @@ class BufferedOutputTest < Test::Unit::TestCase
       assert{ @i.buffer.stage.size == 0 }
 
       waiting(4) do
-        Thread.pass until @i.write_count > 2
+        Thread.pass until @i.write_count > 2 && ary.size >= 11
       end
 
       assert{ @i.buffer.stage.size == 0 }
