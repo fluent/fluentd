@@ -167,6 +167,11 @@ module Fluent::Plugin
           !!@io
         end
 
+        # The file offset of the next byte to read.
+        def read_offset
+          @watcher.pe.read_pos + @fifo.reading_bytesize
+        end
+
         def eof?
           @eof
         end
