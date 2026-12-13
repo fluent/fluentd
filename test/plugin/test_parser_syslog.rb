@@ -544,6 +544,30 @@ class SyslogParserTest < ::Test::Unit::TestCase
     assert_input_rejected(text, :rejects)
   end
 
+  data(
+    'rfc5424/two spaces' => ['rfc5424', '<14>1 2026-04-25T16:43:29Z  host app 123 ID - msg'],
+    'rfc5424/tab' => ['rfc5424', "<14>1 2026-04-25T16:43:29Z \thost app 123 ID - msg"],
+    'auto/two spaces' => ['auto', '<14>1 2026-04-25T16:43:29Z  host app 123 ID - msg'],
+    'auto/tab' => ['auto', "<14>1 2026-04-25T16:43:29Z \thost app 123 ID - msg"],
+  )
+  def test_regexp_engine_accepts_spaces_and_tabs_before_rfc5424_host(data)
+    message_format, text = data
+    @parser.configure(
+      'parser_engine' => 'regexp',
+      'message_format' => message_format,
+      'with_priority' => true,
+    )
+
+    records = []
+    @parser.instance.parse(text) { |_time, record| records << record }
+
+    expected = {
+      'pri' => 14, 'host' => 'host', 'ident' => 'app', 'pid' => '123',
+      'msgid' => 'ID', 'extradata' => '-', 'message' => 'msg',
+    }
+    assert_equal([expected], records)
+  end
+
   def test_parse_rfc5424_with_space_containing_time_format
     @parser.configure(
       'parser_engine' => 'string',
