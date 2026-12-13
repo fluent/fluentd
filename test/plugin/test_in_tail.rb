@@ -2242,6 +2242,30 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal({"message1" => "test8"}, events[3][2])
     end
 
+    def test_multiline_with_flush_interval_without_watch_timer
+      omit "need file change notifications" unless Fluent.linux? || Fluent.windows?
+      Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "wb") { |f| }
+
+      config = MULTILINE_CONFIG + CONFIG_DISABLE_WATCH_TIMER + config_element("", "", { "multiline_flush_interval" => "1s" })
+      d = create_driver(config)
+
+      d.run(timeout: 10) do
+        Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "ab") { |f|
+          f.puts "f test1"
+          f.puts "s test2"
+          f.puts "f test3"
+          f.puts "s test4"
+        }
+        # The last event is emitted only by the flush, because nothing is written after it.
+        waiting(5) { sleep 0.1 until d.events.size >= 2 }
+      end
+
+      events = d.events
+      assert_equal(2, events.length)
+      assert_equal({"message1" => "test2", "message2" => "test3"}, events[0][2])
+      assert_equal({"message1" => "test4"}, events[1][2])
+    end
+
     data(
       'flat default encoding' => [MULTILINE_CONFIG, Encoding::ASCII_8BIT],
       'flat explicit encoding config' => [MULTILINE_CONFIG + config_element("", "", { "encoding" => "utf-8" }), Encoding::UTF_8],
