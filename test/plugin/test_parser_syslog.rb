@@ -372,6 +372,28 @@ class SyslogParserTest < ::Test::Unit::TestCase
   end
 
   data(
+    'regexp/tab' => ['regexp', "\t"],
+    'regexp/newline' => ['regexp', "\n"],
+    'string/tab and space' => ['string', "\t "],
+    'string/newline and space' => ['string', "\n "],
+  )
+  def test_auto_detects_rfc5424_with_non_space_separator(data)
+    parser_engine, separator = data
+    @parser.configure(
+      'parser_engine' => parser_engine,
+      'message_format' => 'auto',
+      'with_priority' => true,
+    )
+
+    time = record = nil
+    @parser.instance.parse("<14>1#{separator}2026-04-25T16:43:29Z host app 123 ID - msg") do |t, r|
+      time, record = t, r
+    end
+    assert_equal(event_time('2026-04-25T16:43:29Z', format: '%Y-%m-%dT%H:%M:%S%z'), time)
+    assert_equal([14, 'host', 'app', '123', 'ID', '-', 'msg'], record.values_at('pri', 'host', 'ident', 'pid', 'msgid', 'extradata', 'message'))
+  end
+
+  data(
     'rfc5424' => ['rfc5424', 'time_format'],
     'auto' => ['auto', 'rfc5424_time_format'],
   )
