@@ -422,7 +422,7 @@ module Fluent
       end
 
       def server_close_connections
-        # When it invokes conn.cose, it reduces elements in @_server_connections by close_callback,
+        # When it invokes conn.close, it reduces elements in @_server_connections by close_callback,
         # and it reduces the number of loops. This prevents the connection closing.
         # So, it requires invoking #dup to avoid the problem.
         @_server_connections.dup.each do |conn|
