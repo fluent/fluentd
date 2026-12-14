@@ -608,7 +608,7 @@ module Fluent
 
             @sock = sock
             @max_bytes = max_bytes
-            @flags = flags
+            @flags = flags || 0 # recv accepted nil, but recv_nonblock does not
             @close_socket = close_socket
             @log = log
             @under_plugin_development = under_plugin_development
@@ -623,9 +623,11 @@ module Fluent
             self.define_singleton_method(:on_readable, method(on_readable_impl))
           end
 
+          # Use the nonblocking reads. A blocking read runs without the GVL, and if #stop closes the socket
+          # from another thread at that moment, Ruby drops the datagram it has read.
           def on_readable_without_sock
             begin
-              data = @sock.recv(@max_bytes, @flags)
+              data = @sock.recv_nonblock(@max_bytes, @flags, exception: false)
             rescue Errno::EAGAIN, Errno::EWOULDBLOCK, Errno::EINTR, Errno::ECONNRESET, IOError, Errno::EBADF
               return
             rescue Errno::EMSGSIZE
@@ -633,6 +635,7 @@ module Fluent
               @log.info "A received data was ignored since it was too large."
               return
             end
+            return if data == :wait_readable
             @callback.call(data)
           rescue => e
             @log.error "unexpected error in processing UDP data", error: e
@@ -642,7 +645,7 @@ module Fluent
 
           def on_readable_with_sock
             begin
-              data, addr = @sock.recvfrom(@max_bytes)
+              data, addr = @sock.recvfrom_nonblock(@max_bytes, exception: false)
             rescue Errno::EAGAIN, Errno::EWOULDBLOCK, Errno::EINTR, Errno::ECONNRESET, IOError, Errno::EBADF
               return
             rescue Errno::EMSGSIZE
@@ -650,6 +653,7 @@ module Fluent
               @log.info "A received data was ignored since it was too large."
               return
             end
+            return if data == :wait_readable
             @callback.call(data, UDPCallbackSocket.new(@sock, addr, close_socket: @close_socket))
           rescue => e
             @log.error "unexpected error in processing UDP data", error: e
