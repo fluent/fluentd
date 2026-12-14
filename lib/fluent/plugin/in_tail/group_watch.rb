@@ -164,7 +164,10 @@ module Fluent::Plugin
           counter = @current_paths[path]
           return unless counter
           counter.watchers.delete(watcher)
-          @current_paths.delete(path) if counter.watchers.empty?
+          if counter.watchers.empty?
+            @current_paths.delete(path)
+            @counted_paths.delete(path)
+          end
         end
       end
 
