@@ -366,6 +366,11 @@ module Fluent::Plugin
       if @enable_watch_timer
         tt = TimerTrigger.new(1, log) { tw.on_notify }
         tw.register_watcher(tt)
+      elsif file_feed.flush_interval
+        # Without the watch timer, the stat watcher notifies only on file changes,
+        # so the buffered multiline event needs its own timer to be flushed.
+        tt = TimerTrigger.new(1, log) { tw.on_flush_timer }
+        tw.register_watcher(tt)
       end
 
       if @enable_stat_watcher

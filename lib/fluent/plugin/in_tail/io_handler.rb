@@ -131,6 +131,8 @@ module Fluent::Plugin
           @shutdown_mutex = Mutex.new
           @eof = false
           @metrics = metrics
+          @read_inode = nil
+          @read_end = 0
 
           @log.info "following tail of #{@path}"
         end
@@ -160,6 +162,15 @@ module Fluent::Plugin
 
         def opened?
           !!@io
+        end
+
+        # True when this handler has read the file of +stat+ to its end and has
+        # handed over every complete line read from it. It uses only the state of
+        # this handler, not the position entry, which another watcher of the same
+        # path may update.
+        def read_to_end?(stat)
+          @lines.empty? && !@read_inode.nil? &&
+            stat.ino == @read_inode && stat.size <= @read_end
         end
 
         def eof?
@@ -241,6 +252,7 @@ module Fluent::Plugin
                   @eof = true
                 ensure
                   iobuf.clear
+                  @read_end = io.pos
                 end
               end
 
@@ -261,6 +273,9 @@ module Fluent::Plugin
         def open
           io = Fluent::FileWrapper.open(@path)
           io.seek(@watcher.pe.read_pos + @fifo.reading_bytesize)
+          # On Windows, FileWrapper gives the IO an #ino that matches FileWrapper.stat.
+          @read_inode = io.respond_to?(:ino) ? io.ino : io.stat.ino
+          @read_end = io.pos
           @metrics.opened.inc
           io
         rescue RangeError
