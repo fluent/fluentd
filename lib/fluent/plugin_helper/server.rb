@@ -40,7 +40,8 @@ module Fluent
 
       # stop          : detach and close listening sockets
       # shutdown      : close connections
-      # after_shutdown: close the connections attached after this, instead of serving them
+      # after_shutdown: close the connections attached after this, instead of serving them,
+      #                 and close the connections registered after #shutdown once the event loop has stopped
       # close         : [-]
       # terminate     : remove all server instances
 
@@ -350,12 +351,7 @@ module Fluent
       end
 
       def shutdown
-        # When it invokes conn.cose, it reduces elements in @_server_connections by close_callback,
-        # and it reduces the number of loops. This prevents the connection closing.
-        # So, it requires invoking #dup to avoid the problem.
-        @_server_connections.dup.each do |conn|
-          conn.close rescue nil
-        end
+        server_close_connections
 
         super
       end
@@ -366,6 +362,11 @@ module Fluent
         server_release_detached_loops
 
         super
+
+        # The event loop thread can register a connection after #shutdown closed the others.
+        # Close it once the loop has stopped. If the loop still runs after the hard timeout, leave it,
+        # because a callback may hold the loop and its close callback could wait for that callback.
+        server_close_connections unless event_loop_running?
       end
 
       def terminate
@@ -417,6 +418,15 @@ module Fluent
       def server_register_connection(conn)
         @_server_mutex.synchronize do
           @_server_connections << conn unless conn.closing
+        end
+      end
+
+      def server_close_connections
+        # When it invokes conn.close, it reduces elements in @_server_connections by close_callback,
+        # and it reduces the number of loops. This prevents the connection closing.
+        # So, it requires invoking #dup to avoid the problem.
+        @_server_connections.dup.each do |conn|
+          conn.close rescue nil
         end
       end
 

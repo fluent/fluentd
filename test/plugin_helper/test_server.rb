@@ -514,8 +514,9 @@ class ServerPluginHelperTest < Test::Unit::TestCase
       client&.close
     end
 
-    test 'reads a connection set up while the server is being shut down' do
+    test 'reads and closes a connection set up while the server is being shut down' do
       received = Queue.new
+      closed = Queue.new
       paused = Queue.new
       resume = Queue.new
       result = Queue.new
@@ -523,6 +524,7 @@ class ServerPluginHelperTest < Test::Unit::TestCase
       # as it can on a busy machine.
       @d.server_create_connection(:s, @port) do |conn|
         conn.data{|data| received << data }
+        conn.on(:close){|_| closed << true }
         paused << true
         resume.pop
       end
@@ -549,8 +551,64 @@ class ServerPluginHelperTest < Test::Unit::TestCase
       data = +""
       waiting(10){ data << received.pop while data.bytesize < "data before shutdown".bytesize }
       assert_equal "data before shutdown", data
+      assert_true closed.empty?
+
+      waiting(10){ @d.after_shutdown }
+      assert_true @d.instance_variable_get(:@_server_connections).empty?
+      assert_equal 1, closed.size
+      closed_by_server = begin
+                           waiting(10){ client.read(1) }.nil?
+                         rescue Errno::ECONNRESET, Errno::ECONNABORTED
+                           true
+                         end
+      assert_true closed_by_server
     ensure
       resume&.push(true)
+      client&.close
+    end
+
+    test 'does not close a connection set up while the server is being shut down if a callback holds the event loop' do
+      # EventLoop#after_shutdown raises at its hard timeout under plugin development.
+      @d.under_plugin_development = false
+      lock = Mutex.new
+      closed = Queue.new
+      reading = Queue.new
+      release = Queue.new
+      paused = Queue.new
+      resume = Queue.new
+      server_conn = nil
+      @d.server_create_connection(:s, @port) do |conn|
+        server_conn = conn
+        conn.data do |_data|
+          lock.synchronize do
+            reading << true
+            release.pop
+          end
+        end
+        conn.on(:close){|_| lock.synchronize{ closed << true } }
+        paused << true
+        resume.pop
+      end
+
+      client = TCPSocket.new("127.0.0.1", @port)
+      client.write("data before shutdown")
+      waiting(10){ paused.pop }
+      waiting(10) do
+        @d.stop
+        @d.before_shutdown
+        @d.shutdown
+      end
+      resume << true
+      waiting(10){ reading.pop }
+
+      # Closing the connection here would wait for the lock that the data callback holds.
+      waiting(10){ @d.after_shutdown }
+      assert_true closed.empty?
+      assert_equal 1, @d.instance_variable_get(:@_server_connections).size
+    ensure
+      release&.push(true)
+      resume&.push(true)
+      server_conn&.close
       client&.close
     end
 
