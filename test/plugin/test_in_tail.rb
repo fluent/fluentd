@@ -5002,6 +5002,19 @@ class TailInputTest < Test::Unit::TestCase
       ) + create_group_directive(pattern, rate_period, rule)
     end
 
+    def use_manual_rotation_loop(driver)
+      manual_loop = Coolio::Loop.new
+      driver.instance.define_singleton_method(:event_loop_attach) do |watcher|
+        if watcher.is_a?(Fluent::Plugin::TailInput::TimerTrigger) ||
+            watcher.instance_variable_get(:@title) == :in_tail_close_watcher
+          manual_loop.attach(watcher)
+          watcher
+        else
+          super(watcher)
+        end
+      end
+    end
+
     test "one file can use the group budget left unused by another file" do
       config = two_file_group_config(10, "60s", { "refresh_interval" => "1h" })
       a_path = "#{@tmp_dir}/a.log"
@@ -5162,6 +5175,192 @@ class TailInputTest < Test::Unit::TestCase
       messages = d.events.map { |e| e[2]["message"] }
       assert_equal(1, messages.count("old-b"))
       assert_equal(1, messages.count("new-b"))
+    end
+
+    test "a rotated file is closed after rotate_wait while the output rejects its lines" do
+      config = two_file_group_config(100, "60s", {
+        "follow_inodes" => "true",
+        "enable_stat_watcher" => "false",
+        "refresh_interval" => "1h",
+      })
+      a_path = "#{@tmp_dir}/a.log"
+      Fluent::FileWrapper.open(a_path, "wb") { |f| f.puts "old-a" }
+
+      d = create_driver(config, false)
+      use_manual_rotation_loop(d)
+      rejected = nil
+      emit = d.method(:emit_event_stream)
+      d.define_singleton_method(:emit_event_stream) do |tag, es|
+        messages = es.map { |_time, record| record.fetch("message") }
+        if messages.include?("old-a")
+          rejected = messages
+          raise Fluent::Plugin::Buffer::BufferOverflowError
+        end
+        emit.call(tag, es)
+      end
+      d.run(timeout: 10) do
+        old_a = d.instance.instance_variable_get(:@tails).fetch(a_path)
+        old_io = old_a.instance_variable_get(:@io_handler).instance_variable_get(:@io)
+        assert_equal(["old-a"], rejected)
+        start = Fluent::Clock.now
+        Fluent::Clock.freeze(start) do
+          FileUtils.move(a_path, "#{@tmp_dir}/a.bak")
+          Fluent::FileWrapper.open(a_path, "wb") { |f| f.puts "new-a" }
+          old_a.on_notify
+        end
+        rotate_wait = d.instance.instance_variable_get(:@tails_rotate_wait)
+        timer = rotate_wait.fetch(old_a)[:timer]
+        Fluent::Clock.freeze(start + 0.5) { timer.on_timer }
+        assert_false(old_a.detached?)
+        assert_false(old_io.closed?)
+        Fluent::Clock.freeze(start + 2) { timer.on_timer }
+        assert_predicate(old_a, :detached?)
+        assert_predicate(old_io, :closed?)
+        assert_false(rotate_wait.key?(old_a))
+      end
+    end
+
+    test "lines rejected after a file read its share are emitted once after rotation" do
+      config = two_file_group_config(10, "60s", {
+        "follow_inodes" => "true",
+        "enable_stat_watcher" => "false",
+        "refresh_interval" => "1h",
+      })
+      a_path = "#{@tmp_dir}/a.log"
+      b_path = "#{@tmp_dir}/b.log"
+      Fluent::FileWrapper.open(a_path, "wb") {}
+      Fluent::FileWrapper.open(b_path, "wb") {}
+
+      d = create_driver(config, false)
+      use_manual_rotation_loop(d)
+      reject = true
+      rejected = nil
+      emit = d.method(:emit_event_stream)
+      d.define_singleton_method(:emit_event_stream) do |tag, es|
+        messages = es.map { |_time, record| record.fetch("message") }
+        if reject && messages.any? { |message| message.start_with?("a-") }
+          rejected = messages
+          raise Fluent::Plugin::Buffer::BufferOverflowError
+        end
+        emit.call(tag, es)
+      end
+      d.run(timeout: 10) do
+        plugin = d.instance
+        tails = plugin.instance_variable_get(:@tails)
+        old_a = tails.fetch(a_path)
+        old_io = old_a.instance_variable_get(:@io_handler).instance_variable_get(:@io)
+        rotate_wait = plugin.instance_variable_get(:@tails_rotate_wait)
+        start = Fluent::Clock.now
+
+        Fluent::Clock.freeze(start) do
+          Fluent::FileWrapper.open(a_path, "ab") { |f| 5.times { |i| f.puts "a-#{i}" } }
+          old_a.on_notify
+          assert_equal(Array.new(5) { |i| "a-#{i}" }, rejected)
+          Fluent::FileWrapper.open(b_path, "ab") { |f| 5.times { |i| f.puts "b-#{i}" } }
+          tails.fetch(b_path).on_notify
+          FileUtils.move(a_path, "#{@tmp_dir}/a.bak")
+          Fluent::FileWrapper.open(a_path, "wb") { |f| f.puts "new-a" }
+          old_a.on_notify
+        end
+        reject = false
+        Fluent::Clock.freeze(start + 2) { rotate_wait.fetch(old_a)[:timer].on_timer }
+        assert_true(rotate_wait.key?(old_a))
+        assert_false(old_io.closed?)
+        Fluent::Clock.freeze(start + 61) do
+          old_a.on_notify unless old_a.detached?
+          rotate_wait[old_a]&.fetch(:timer)&.on_timer
+        end
+        Fluent::Clock.freeze(start + 62) do
+          old_a.on_notify unless old_a.detached?
+          rotate_wait[old_a]&.fetch(:timer)&.on_timer
+          assert_predicate(old_a, :detached?)
+          assert_predicate(old_io, :closed?)
+          assert_false(rotate_wait.key?(old_a))
+        end
+        messages = d.events.map { |e| e[2]["message"] }
+        assert_equal(Array.new(5) { |i| "a-#{i}" }, messages.select { |m| m.start_with?("a-") })
+      end
+    end
+
+    test "a line appended to a rotated file after its last read is emitted once" do
+      config = two_file_group_config(10, "60s", {
+        "follow_inodes" => "true",
+        "enable_stat_watcher" => "false",
+        "refresh_interval" => "1h",
+      })
+      a_path = "#{@tmp_dir}/a.log"
+      b_path = "#{@tmp_dir}/b.log"
+      Fluent::FileWrapper.open(a_path, "wb") {}
+      Fluent::FileWrapper.open(b_path, "wb") {}
+
+      d = create_driver(config, false)
+      use_manual_rotation_loop(d)
+      d.run(timeout: 10) do
+        plugin = d.instance
+        tails = plugin.instance_variable_get(:@tails)
+        old_b = tails.fetch(b_path)
+        old_io = old_b.instance_variable_get(:@io_handler).instance_variable_get(:@io)
+        rotate_wait = plugin.instance_variable_get(:@tails_rotate_wait)
+        start = Fluent::Clock.now
+
+        Fluent::Clock.freeze(start) do
+          Fluent::FileWrapper.open(b_path, "ab") { |f| 5.times { |i| f.puts "b-#{i}" } }
+          old_b.on_notify
+          Fluent::FileWrapper.open(a_path, "ab") { |f| 5.times { |i| f.puts "a-#{i}" } }
+          tails.fetch(a_path).on_notify
+          FileUtils.move(b_path, "#{@tmp_dir}/b.bak")
+          old_b.on_notify
+        end
+        Fluent::FileWrapper.open("#{@tmp_dir}/b.bak", "ab") { |f| f.puts "late" }
+        Fluent::Clock.freeze(start + 2) { rotate_wait.fetch(old_b)[:timer].on_timer }
+        assert_true(rotate_wait.key?(old_b))
+        assert_false(old_io.closed?)
+        Fluent::Clock.freeze(start + 61) do
+          old_b.on_notify unless old_b.detached?
+          rotate_wait[old_b]&.fetch(:timer)&.on_timer
+          assert_predicate(old_b, :detached?)
+          assert_predicate(old_io, :closed?)
+          assert_false(rotate_wait.key?(old_b))
+        end
+        assert_equal(1, d.events.count { |e| e[2]["message"] == "late" })
+      end
+    end
+
+    test "a rotated file read to EOF is closed after rotate_wait when the new file reads past its share" do
+      config = two_file_group_config(10, "60s", {
+        "follow_inodes" => "true",
+        "enable_stat_watcher" => "false",
+        "refresh_interval" => "1h",
+      })
+      a_path = "#{@tmp_dir}/a.log"
+      b_path = "#{@tmp_dir}/b.log"
+      Fluent::FileWrapper.open(a_path, "wb") { |f| f.puts "old-a" }
+      Fluent::FileWrapper.open(b_path, "wb") {}
+
+      d = create_driver(config, false)
+      use_manual_rotation_loop(d)
+      d.run(timeout: 10) do
+        plugin = d.instance
+        old_a = plugin.instance_variable_get(:@tails).fetch(a_path)
+        old_io = old_a.instance_variable_get(:@io_handler).instance_variable_get(:@io)
+        rotate_wait = plugin.instance_variable_get(:@tails_rotate_wait)
+        assert_equal(["old-a"], d.events.map { |e| e[2]["message"] })
+        start = Fluent::Clock.now
+
+        Fluent::Clock.freeze(start) do
+          FileUtils.move(a_path, "#{@tmp_dir}/a.bak")
+          Fluent::FileWrapper.open(a_path, "wb") { |f| 7.times { |i| f.puts "new-a-#{i}" } }
+          old_a.on_notify
+        end
+        Fluent::Clock.freeze(start + 2) do
+          old_a.on_notify unless old_a.detached?
+          rotate_wait[old_a]&.fetch(:timer)&.on_timer
+          assert_predicate(old_a, :detached?)
+          assert_predicate(old_io, :closed?)
+          assert_false(rotate_wait.key?(old_a))
+        end
+        assert_equal(7, d.events.count { |e| e[2]["message"].start_with?("new-a-") })
+      end
     end
 
     data("file test1.log no_limit 5120 text: msg" => ["test1.log", 5120, "msg"],

@@ -168,7 +168,7 @@ module Fluent::Plugin
         end
 
         def eof?
-          @eof && (!@io || @io.eof?)
+          @eof
         end
 
         def drained?
@@ -285,7 +285,10 @@ module Fluent::Plugin
                     end
                   end
                 rescue EOFError
-                  @eof = true
+                  # The rotate wait may close the file once this is set. Past its share,
+                  # other paths can use up the group limit and block the next read.
+                  # So only EOF within the share sets it, and only new data clears it.
+                  @eof ||= group_watcher.nil? || group_watcher.within_share?(@path)
                 ensure
                   iobuf.clear
                 end

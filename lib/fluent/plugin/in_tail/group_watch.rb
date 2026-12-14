@@ -210,6 +210,15 @@ module Fluent::Plugin
         end
       end
 
+      def within_share?(path)
+        @monitor.synchronize do
+          return true if @limit < 0
+
+          counter = @current_paths[path]
+          counter.nil? || counter.number_lines_read < [@limit / size, 1].max
+        end
+      end
+
       def limit_lines_reached?(path)
         @monitor.synchronize do
           return true unless include?(path)
@@ -218,7 +227,7 @@ module Fluent::Plugin
           return false if @limit < 0
 
           reset_counters unless limit_time_period_reached?
-          return false if @current_paths[path].number_lines_read < [@limit / size, 1].max
+          return false if within_share?(path)
           return false if @number_lines_read < @limit
 
           true
