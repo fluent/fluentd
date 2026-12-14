@@ -2305,6 +2305,72 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal([{"message1" => "test1", "message2" => "test2"}], d.events.map { |e| e[2] })
     end
 
+    def test_multiline_with_flush_interval_without_watch_timer_after_refresh_finds_rotation
+      path = "#{@tmp_dir}/tail.txt"
+      Fluent::FileWrapper.open(path, "wb") { |f| }
+      config = MULTILINE_CONFIG + CONFIG_DISABLE_WATCH_TIMER +
+               config_element("", "", { "multiline_flush_interval" => "1s", "rotate_wait" => "5s", "refresh_interval" => "1h" })
+      d = create_driver(config + common_config, false)
+
+      d.run(timeout: 20) do
+        tw = d.instance.instance_variable_get(:@tails).fetch(path)
+        stat = tw.watchers.grep(Fluent::Plugin::TailInput::StatWatcher).first
+        d.instance.event_loop_detach(stat)
+        Fluent::FileWrapper.open(path, "ab") do |file|
+          file.sync = true
+          file.puts "s test1"
+          tw.on_notify
+          assert_equal("s test1\n", tw.file_feed.line_buffer)
+          FileUtils.mv(path, "#{path}.1")
+          # The periodic refresh finds the path missing before the stat watcher notices the rotation.
+          d.instance.refresh_watchers
+          assert_true(d.instance.instance_variable_get(:@tails_rotate_wait).key?(tw))
+          file.puts "f test2"
+          Fluent::FileWrapper.open(path, "wb") { |f| }
+          d.instance.refresh_watchers
+          # Let the flush interval pass while the old watcher waits for rotate_wait.
+          sleep 2.5
+        end
+        waiting(9) { sleep 0.1 until tw.detached? && d.events.size >= 1 }
+      end
+
+      assert_equal([{"message1" => "test1", "message2" => "test2"}], d.events.map { |e| e[2] })
+    end
+
+    def test_multiline_with_flush_interval_without_watch_timer_on_new_file_after_refresh_finds_rotation
+      path = "#{@tmp_dir}/tail.txt"
+      Fluent::FileWrapper.open(path, "wb") { |f| f.puts "s test1" }
+      config = MULTILINE_CONFIG + CONFIG_DISABLE_WATCH_TIMER +
+               config_element("", "", { "read_from_head" => "true", "multiline_flush_interval" => "1s", "rotate_wait" => "2s", "refresh_interval" => "1h" })
+      d = create_driver(config + common_config, false)
+
+      d.run(timeout: 20) do
+        old_tw = d.instance.instance_variable_get(:@tails).fetch(path)
+        d.instance.event_loop_detach(old_tw.watchers.grep(Fluent::Plugin::TailInput::StatWatcher).first)
+        assert_equal("s test1\n", old_tw.file_feed.line_buffer)
+        FileUtils.mv(path, "#{path}.1")
+        Fluent::FileWrapper.open("#{path}.1", "ab") { |f| f.puts "f test2" }
+        # The periodic refresh finds the path missing before the stat watcher notices the rotation.
+        d.instance.refresh_watchers
+        Fluent::FileWrapper.open(path, "wb") { |f| f.puts "s test3" }
+        d.instance.refresh_watchers
+        new_tw = d.instance.instance_variable_get(:@tails).fetch(path)
+        d.instance.event_loop_detach(new_tw.watchers.grep(Fluent::Plugin::TailInput::StatWatcher).first)
+        Fluent::FileWrapper.open(path, "ab") { |f| f.puts "f test4" }
+        # When the old watcher is detached, it reads the rest of the rotated file and writes its position to the shared entry.
+        waiting(5) { sleep 0.1 until old_tw.detached? && d.events.size >= 1 }
+        # Give the timer of the new watcher a chance to check after the shared entry is updated.
+        sleep 1.5
+        FileUtils.mv(path, "#{path}.2")
+        Fluent::FileWrapper.open(path, "wb") { |f| }
+        new_tw.on_notify
+        waiting(6) { sleep 0.1 until d.events.size >= 2 }
+      end
+
+      assert_equal([{"message1" => "test1", "message2" => "test2"},
+                    {"message1" => "test3", "message2" => "test4"}], d.events.map { |e| e[2] })
+    end
+
     data(
       'single line parser' => SINGLE_LINE_CONFIG,
       'multiline parser without format_firstline' => config_element("", "", { "format" => "multiline", "format1" => "/^s (?<message1>.*)/" }),

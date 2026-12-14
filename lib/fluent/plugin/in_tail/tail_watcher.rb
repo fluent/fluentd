@@ -146,20 +146,20 @@ module Fluent::Plugin
 
       # Called every second when the watch timer is disabled, to flush the
       # buffered multiline event after its flush interval. The flush is skipped
-      # while the path was rotated or the file has bytes that are not read yet,
-      # because those lines may continue the buffered event. They are read by the
-      # next notification, or by #detach after rotate_wait, as without this timer.
+      # while the path points to another file than the one this watcher reads, or
+      # the file has bytes this watcher has not read yet, because those lines may
+      # continue the buffered event. They are read by the next notification, or by
+      # #detach after rotate_wait, as without this timer.
       def on_flush_timer
         return unless @file_feed&.flush_due?
-        return unless @io_handler.respond_to?(:read_offset)
-        return if @io_handler.pending?
+        return unless @io_handler.respond_to?(:read_to_end?)
 
         begin
           stat = Fluent::FileWrapper.stat(@path)
         rescue Errno::ENOENT, Errno::EACCES
           return
         end
-        return unless stat.ino == @pe.read_inode && stat.size <= @io_handler.read_offset
+        return unless @io_handler.read_to_end?(stat)
 
         @file_feed.on_notify(self)
       end
