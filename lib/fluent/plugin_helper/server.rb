@@ -641,7 +641,7 @@ module Fluent
             rescue Errno::EAGAIN, Errno::EWOULDBLOCK, Errno::EINTR, Errno::ECONNRESET, IOError, Errno::EBADF
               return
             rescue Errno::EMSGSIZE
-              # Windows ONLY: This happens when the data size is larger than `@max_bytes`.
+              # Windows with Ruby < 4.1 ONLY: This happens when the data size is larger than `@max_bytes`.
               @log.info "A received data was ignored since it was too large."
               return
             end
@@ -659,7 +659,7 @@ module Fluent
             rescue Errno::EAGAIN, Errno::EWOULDBLOCK, Errno::EINTR, Errno::ECONNRESET, IOError, Errno::EBADF
               return
             rescue Errno::EMSGSIZE
-              # Windows ONLY: This happens when the data size is larger than `@max_bytes`.
+              # Windows with Ruby < 4.1 ONLY: This happens when the data size is larger than `@max_bytes`.
               @log.info "A received data was ignored since it was too large."
               return
             end

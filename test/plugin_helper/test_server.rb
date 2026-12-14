@@ -1339,8 +1339,8 @@ class ServerPluginHelperTest < Test::Unit::TestCase
     end
 
     sub_test_case 'over max_bytes' do
-      data("cut off on Non-Windows", { max_bytes: 32, records: ["a" * 40], expected: ["a" * 32] }, keep: true) unless Fluent.windows?
-      data("drop on Windows", { max_bytes: 32, records: ["a" * 40], expected: [] }, keep: true) if Fluent.windows?
+      data("cut off", { max_bytes: 32, records: ["a" * 40], expected: ["a" * 32] }, keep: true) unless udp_drops_oversized_datagram?
+      data("drop on Windows with Ruby < 4.1", { max_bytes: 32, records: ["a" * 40], expected: [] }, keep: true) if udp_drops_oversized_datagram?
       test 'with sock' do |data|
         max_bytes, records, expected = data.values
 
