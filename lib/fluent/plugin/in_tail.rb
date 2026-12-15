@@ -58,6 +58,8 @@ module Fluent::Plugin
       end
     end
 
+    class SymlinkRefusedError < StandardError; end
+
     def initialize
       super
       @paths = []
@@ -400,6 +402,11 @@ module Fluent::Plugin
       if (state = read_bytes_limit_state_for(target_info.path))
         tw.read_bytes_limit_state = state
       end
+      unless @follow_symlinks
+        # The depth of the path of the configuration which found the file.
+        tw.link_check_depth = @link_check_depths.fetch(target_info.path, 0)
+        tw.stat_file = ->(path) { stat_without_symlinks(path, tw.link_check_depth) }
+      end
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
 
       if @enable_watch_timer
@@ -441,7 +448,11 @@ module Fluent::Plugin
 
       # The file might be rotated or removed after collecting paths, so check inode again here.
       begin
-        target_info.ino = Fluent::FileWrapper.stat(path).ino
+        # A path which became a link after it was listed is not watched.
+        stat = @follow_symlinks ? Fluent::FileWrapper.stat(path) : stat_without_symlinks(path, @link_check_depths.fetch(path, 0))
+        return unless stat
+
+        target_info.ino = stat.ino
       rescue Errno::ENOENT, Errno::EACCES
         log.warn "stat() for #{path} failed. Continuing without tailing it."
         return
@@ -552,11 +563,14 @@ module Fluent::Plugin
         # In this case, only we have to do is detaching the current tail_watcher.
         if new_position_entry.read_inode == 0
           @tails[path] = setup_watcher(new_target_info, new_position_entry)
+          # The latest listing may not have the path, so keep the depth.
+          @tails[path].link_check_depth = tail_watcher.link_check_depth
           @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
           @tails[path].on_notify
         end
       else
         @tails[path] = setup_watcher(new_target_info, pe)
+        @tails[path].link_check_depth = tail_watcher.link_check_depth
         @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
         @tails[path].on_notify
       end
@@ -715,6 +729,7 @@ module Fluent::Plugin
         metrics: @metrics,
         max_line_size: @max_line_size,
       }
+      opts[:open_file] = ->(file) { open_without_symlinks(file, watcher.link_check_depth) } unless @follow_symlinks
       unless @encoding.nil?
         if @from_encoding.nil?
           opts[:encoding] = @encoding

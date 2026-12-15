@@ -53,6 +53,7 @@ module Fluent::Plugin
       def initialize_dir_watchers
         @refused_symlinks = {}
         @unchecked_paths = {}
+        @link_check_depths = {}
         @dir_watchers = {}
         @dir_watcher_offset = 0
         @dir_watcher_start_dir = nil
@@ -157,7 +158,90 @@ module Fluent::Plugin
         paths -= excluded
         return paths if @follow_symlinks
 
-        reject_symlinks(paths, keys.transform_values { |key| depths[key] })
+        # The watchers of these paths take their depths from here.
+        @link_check_depths = keys.transform_values { |key| depths[key] }
+        reject_symlinks(paths, @link_check_depths)
+      end
+
+      def warn_refused_link(path)
+        return if @refused_symlinks.key?(path)
+
+        log.warn "#{path} is a symbolic link, or is in a directory which is a symbolic link. It is excluded because follow_symlinks is false."
+      end
+
+      # A path which became a link is taken as removed, so that its watcher does
+      # not take the inode of the file which the link points to.
+      def stat_without_symlinks(path, depth)
+        if symlink_in_descendant_path?(path, depth)
+          # A refresh may not list the path again, for example with `**'.
+          warn_refused_link(path)
+          @refused_symlinks[path] = true
+          return nil
+        end
+
+        # Warn again if the path becomes a link again.
+        @refused_symlinks.delete(path)
+        Fluent::FileWrapper.stat(path)
+      end
+
+      # A path can become a link after it was found, so it is checked here
+      # again. A component can also change between this check and the open, so
+      # the opened file is checked too.
+      def open_without_symlinks(path, depth)
+        raise SymlinkRefusedError, path if symlink_in_descendant_path?(path, depth)
+
+        io = if defined?(File::NOFOLLOW) && !Fluent.windows?
+               begin
+                 File.open(path, File::RDONLY | File::NOFOLLOW)
+               rescue *NOFOLLOW_ERRORS
+                 raise SymlinkRefusedError, path
+               end
+             else
+               Fluent::FileWrapper.open(path)
+             end
+        verified = false
+        begin
+          raise SymlinkRefusedError, path unless opened_without_symlinks?(io, path, depth)
+          verified = true
+          io
+        ensure
+          io.close unless verified
+        end
+      end
+
+      def opened_without_symlinks?(io, path, depth)
+        opened_path = path_of_opened_file(io)
+        if opened_path
+          # The system gives the path of the file without links. So it must be
+          # the path with only its leading directories resolved.
+          root, components = normalized_path_parts(path)
+          expected = File.expand_path(File.join(File.realpath(File.join(root, *components.first(depth))), *components.drop(depth)))
+          # O_NOFOLLOW has checked the file itself, and the file may be renamed
+          # by a rotation after the open. So compare only the directories.
+          File.dirname(opened_path).b == File.dirname(expected).b
+        else
+          # This is not complete: a directory can be a link only at the time of the open.
+          !symlink_in_descendant_path?(path, depth) && same_file?(io, path)
+        end
+      end
+
+      # FreeBSD gives EMLINK and NetBSD gives EFTYPE for a link with O_NOFOLLOW.
+      NOFOLLOW_ERRORS = [Errno::ELOOP, Errno::EMLINK, Errno::EFTYPE].freeze
+
+      def path_of_opened_file(io)
+        File.readlink("/proc/self/fd/#{io.fileno}") if Fluent.linux?
+      rescue SystemCallError
+        nil
+      end
+
+      def same_file?(io, path)
+        if Fluent.windows?
+          Fluent::FileWrapper.stat(path).ino == io.ino
+        else
+          opened = io.stat
+          named = File.lstat(path)
+          opened.dev == named.dev && opened.ino == named.ino
+        end
       end
 
       def expand_paths
@@ -806,10 +890,15 @@ module Fluent::Plugin
             next
           end
 
-          unless @refused_symlinks.key?(path)
-            log.warn "#{path} is a symbolic link, or is in a directory which is a symbolic link. It is excluded because follow_symlinks is false."
-          end
+          warn_refused_link(path)
           refused[path] = true
+        }
+        # A watcher checks its path until it is stopped, also while it waits for
+        # rotate_wait, so keep the paths that it has warned about. A path checked
+        # now and found not to be a link is warned about again when it becomes one.
+        checked = paths.to_h { |path| [path, true] }
+        (@tails.keys + @tails_rotate_wait.keys.map(&:path)).each { |path|
+          refused[path] = true if @refused_symlinks.key?(path) && !checked.key?(path)
         }
         @refused_symlinks = refused
         @unchecked_paths = unchecked
