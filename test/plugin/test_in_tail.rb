@@ -2995,6 +2995,403 @@ class TailInputTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case "follow_symlinks" do
+    def setup
+      super
+      @watched = "#{@tmp_dir}/watched"
+      @other_dir = "#{@tmp_dir}/other"
+      FileUtils.mkdir_p([@watched, @other_dir])
+      File.write("#{@other_dir}/other.log", "other 1\nother 2\n")
+    end
+
+    def symlink(target, link)
+      File.symlink(File.expand_path(target), link)
+    rescue NotImplementedError, Errno::EACCES, Errno::EPERM
+      omit "symbolic links can't be made here"
+    end
+
+    def tail_config(path, params = {})
+      config_element("ROOT", "", {
+                       "path" => path,
+                       "tag" => "t1",
+                       "refresh_interval" => "1s",
+                       "rotate_wait" => "1s",
+                     }.merge(params), [config_element("parse", "", { "@type" => "none" })])
+    end
+
+    def expanded_paths(path, params = {})
+      d = create_driver(tail_config(path, params), false)
+      [d.instance.expand_paths.values.map(&:path).sort, d]
+    end
+
+    def refused_logs(d)
+      d.logs.grep(/It is excluded because follow_symlinks is false/)
+    end
+
+    test "is true by default" do
+      d = create_driver(tail_config("#{@watched}/*.log"), false)
+      assert_true d.instance.follow_symlinks
+    end
+
+    data(
+      "default" => {},
+      "true" => { "follow_symlinks" => "true" },
+    )
+    test "follows a link at a file and at a directory" do |params|
+      File.write("#{@watched}/app.log", "app\n")
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+      symlink(@other_dir, "#{@tmp_dir}/linkdir")
+
+      paths, d = expanded_paths("#{@watched}/*.log,#{@tmp_dir}/link*/*.log", params)
+      assert_equal ["#{@tmp_dir}/linkdir/other.log", "#{@watched}/app.log", "#{@watched}/link.log"], paths
+      assert_equal [], refused_logs(d)
+    end
+
+    test "excludes a link at a file which a wildcard matches" do
+      File.write("#{@watched}/app.log", "app\n")
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+
+      paths, d = expanded_paths("#{@watched}/*.log", "follow_symlinks" => "false")
+      assert_equal ["#{@watched}/app.log"], paths
+      assert_equal 1, refused_logs(d).size
+      assert_match(%r{/watched/link\.log is a symbolic link}, refused_logs(d).first)
+    end
+
+    test "excludes a file in a directory link which a wildcard matches" do
+      FileUtils.mkdir_p("#{@watched}/real")
+      File.write("#{@watched}/real/app.log", "app\n")
+      symlink(@other_dir, "#{@watched}/linkdir")
+
+      paths, d = expanded_paths("#{@watched}/*/*.log", "follow_symlinks" => "false")
+      assert_equal ["#{@watched}/real/app.log"], paths
+      assert_equal 1, refused_logs(d).size
+    end
+
+    test "excludes a link at a path without a wildcard" do
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+
+      paths, d = expanded_paths("#{@watched}/link.log", "follow_symlinks" => "false")
+      assert_equal [], paths
+      assert_equal 1, refused_logs(d).size
+    end
+
+    test "follows a link at a directory which is written in path" do
+      File.write("#{@watched}/app.log", "app\n")
+      symlink(@watched, "#{@tmp_dir}/alias")
+      FileUtils.mkdir_p("#{@watched}/sub")
+      File.write("#{@watched}/sub/app.log", "app\n")
+
+      paths, d = expanded_paths("#{@tmp_dir}/alias/*.log,#{@tmp_dir}/alias/sub/app.log", "follow_symlinks" => "false")
+      assert_equal ["#{@tmp_dir}/alias/app.log", "#{@tmp_dir}/alias/sub/app.log"], paths
+      assert_equal [], refused_logs(d)
+    end
+
+    test "excludes a file in a directory link under a wildcard, even if another path names the directory" do
+      symlink(@other_dir, "#{@watched}/linkdir")
+
+      paths, d = expanded_paths("#{@watched}/*/*.log,#{@watched}/linkdir/*.log", "follow_symlinks" => "false")
+      assert_equal [], paths
+      assert_equal 1, refused_logs(d).size
+    end
+
+    test "follows a link at a directory which is written in path, next to a path with a wildcard only in the file name" do
+      Timecop.freeze(Time.local(2026, 12, 11, 3, 4, 5)) do
+        symlink(@other_dir, "#{@watched}/linkdir")
+
+        ["#{@watched}/*.log,#{@watched}/linkdir/other.log", "#{@watched}/app-%Y%m%d.log,#{@watched}/linkdir/other.log"].each do |path|
+          paths, d = expanded_paths(path, "follow_symlinks" => "false")
+          assert_equal ["#{@watched}/linkdir/other.log"], paths, path
+          assert_equal [], refused_logs(d), path
+        end
+      end
+    end
+
+    test "follows a link at a directory which is written in path, next to a path whose wildcard does not reach the file" do
+      Timecop.freeze(Time.local(2026, 12, 11, 3, 4, 5)) do
+        FileUtils.mkdir_p("#{@watched}/app")
+        symlink(@other_dir, "#{@watched}/app/current")
+
+        ["#{@watched}/*/*.log,#{@watched}/app/current/*.log", "#{@watched}/%Y/*.log,#{@watched}/app/current/*.log"].each do |path|
+          paths, d = expanded_paths(path, "follow_symlinks" => "false")
+          assert_equal ["#{@watched}/app/current/other.log"], paths, path
+          assert_equal [], refused_logs(d), path
+        end
+      end
+    end
+
+    data(".*" => ["app/a/.*/current/*.log", "app/a"],
+         "** in braces" => ["{**,none}/current/*.log", "app/a"],
+         "** made by braces" => ["{*,none}*/current/*.log", "app/a"],
+         "empty alternative" => ["app/a/{,none}/current/*.log", "app/a"],
+         "nested braces" => ["{{app,x}/a,y}/current/*.log", "y"])
+    test "excludes a file in a directory link which braces or a wildcard matching . finds" do |(pattern, parent)|
+      FileUtils.mkdir_p("#{@watched}/#{parent}")
+      symlink(@other_dir, "#{@watched}/#{parent}/current")
+
+      paths, d = expanded_paths("#{@watched}/#{pattern}", "follow_symlinks" => "false", "path_delimiter" => "|", "glob_policy" => "always")
+      assert_equal [], paths
+      assert_equal 1, refused_logs(d).size
+    end
+
+    test "follows a link at a directory which is written in path, next to a recursive ** which does not go into the link" do
+      FileUtils.mkdir_p("#{@watched}/app")
+      symlink(@other_dir, "#{@watched}/app/current")
+
+      paths, d = expanded_paths("#{@watched}/**/*.log,#{@watched}/app/current/*.log", "follow_symlinks" => "false")
+      assert_equal ["#{@watched}/app/current/other.log"], paths
+      assert_equal [], refused_logs(d)
+    end
+
+    test "does not log an excluded link again" do
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+
+      d = create_driver(tail_config("#{@watched}/*.log", "follow_symlinks" => "false"), false)
+      3.times { d.instance.expand_paths }
+      assert_equal 1, refused_logs(d).size
+    end
+
+    test "does not log a link which exclude_path excludes" do
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+
+      paths, d = expanded_paths("#{@watched}/*.log", "follow_symlinks" => "false", "exclude_path" => %Q(["#{@watched}/link.log"]))
+      assert_equal [], paths
+      assert_equal [], refused_logs(d)
+    end
+
+    test "excludes a link which a path without a directory matches" do
+      File.write("#{@watched}/app.log", "app\n")
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+
+      Dir.chdir(@watched) do
+        ["*.log", "./*.log", "link.log,app.log"].each do |path|
+          paths, d = expanded_paths(path, "follow_symlinks" => "false")
+          assert_equal ["app.log"], paths.map { |found| File.basename(found) }, path
+          assert_equal 1, refused_logs(d).size, path
+        end
+      end
+    end
+
+    test "excludes a file in a directory link which a time format of path makes" do
+      Timecop.freeze(Time.local(2026, 12, 11, 3, 4, 5)) do
+        symlink(@other_dir, "#{@watched}/202612")
+
+        paths, d = expanded_paths("#{@watched}/%Y%m/other.log", "follow_symlinks" => "false")
+        assert_equal [], paths
+        assert_equal 1, refused_logs(d).size
+      end
+    end
+
+    test "follows a directory link whose name has a glob character which glob_policy does not use" do
+      symlink(@other_dir, "#{@watched}/dir[1]")
+
+      paths, d = expanded_paths("#{@watched}/dir[1]/other.log", "follow_symlinks" => "false", "glob_policy" => "backward_compatible")
+      assert_equal ["#{@watched}/dir[1]/other.log"], paths
+      assert_equal [], refused_logs(d)
+    end
+
+    test "reads a file in a directory whose name is not ASCII" do
+      FileUtils.mkdir_p("#{@watched}/ログ")
+      File.binwrite("#{@watched}/ログ/app.log", "app 1\n")
+      d = create_driver(tail_config("#{@watched}/*/*.log", "follow_symlinks" => "false", "read_from_head" => "true"), false)
+      d.run(expect_emits: 1, timeout: 10)
+      assert_equal [{ "message" => "app 1" }], d.events.map { |event| event[2] }
+    end
+
+    test "reads a file whose name and directory are not ASCII" do
+      FileUtils.mkdir_p("#{@watched}/ログ")
+      File.binwrite("#{@watched}/ログ/子.log", "app 1\n")
+      d = create_driver(tail_config("#{@watched}/ログ/*.log", "follow_symlinks" => "false", "read_from_head" => "true"), false)
+      d.run(expect_emits: 1, timeout: 10)
+      assert_equal [{ "message" => "app 1" }], d.events.map { |event| event[2] }
+    end
+
+    # The supervisor starts a worker with -Eascii-8bit, and --no-supervisor keeps the locale.
+    data("ASCII-8BIT" => Encoding::ASCII_8BIT, "UTF-8" => Encoding::UTF_8)
+    test "lists a file of a relative path in a directory whose name is not ASCII" do |external|
+      default_external = Encoding.default_external
+      FileUtils.mkdir_p("#{@watched}/ログ")
+      File.binwrite("#{@watched}/ログ/子.log", "app 1\n")
+      Encoding.default_external = external
+      Dir.chdir("#{@watched}/ログ") do
+        paths, d = expanded_paths("子.log", "follow_symlinks" => "false")
+        assert_equal ["子.log"], paths
+        assert_equal [], refused_logs(d)
+      end
+    ensure
+      Encoding.default_external = default_external
+    end
+
+    test "follows a link at a directory which is written in path and whose name is not ASCII" do
+      File.binwrite("#{@watched}/app.log", "app 1\n")
+      symlink(@watched, "#{@tmp_dir}/別名")
+      d = create_driver(tail_config("#{@tmp_dir}/別名/*.log", "follow_symlinks" => "false", "read_from_head" => "true"), false)
+      d.run(expect_emits: 1, timeout: 10)
+      assert_equal [{ "message" => "app 1" }], d.events.map { |event| event[2] }
+    end
+
+    test "lists a file next to a file whose name is not valid UTF-8" do
+      omit "Such a file name can be made only on Linux" unless Fluent.linux?
+
+      File.binwrite("#{@watched}/app.log", "app 1\n")
+      File.binwrite("#{@watched}/bad\xFF.log".b, "bad 1\n")
+
+      paths, d = expanded_paths("#{@watched}/*.log", "follow_symlinks" => "false")
+      assert_equal 2, paths.size
+      assert_equal [], refused_logs(d)
+    end
+
+    test "follows a link at a directory which is written in path, next to a path without a wildcard" do
+      File.binwrite("#{@watched}/app.log", "app 1\n")
+      symlink(@other_dir, "#{@watched}/linkdir")
+
+      paths, d = expanded_paths("#{@watched}/app.log,#{@watched}/linkdir/other.log", "follow_symlinks" => "false")
+      assert_equal ["#{@watched}/app.log", "#{@watched}/linkdir/other.log"], paths
+      assert_equal [], refused_logs(d)
+    end
+
+    test "counts a file which two paths find with different spellings as one file" do
+      FileUtils.mkdir_p("#{@watched}/app")
+      symlink(@other_dir, "#{@watched}/app/current")
+
+      watched = File.expand_path(@watched)
+      Dir.chdir(watched) do
+        ["#{watched}/*/*/*.log,app/current/*.log", "#{watched}/*/*/*.log,#{watched}/app/./current/*.log"].each do |path|
+          paths, d = expanded_paths(path, "follow_symlinks" => "false")
+          assert_equal [], paths, path
+          assert_equal 2, refused_logs(d).size, path
+        end
+      end
+    end
+
+    test "lists the same path as follow_symlinks true for a file which several paths find" do
+      File.binwrite("#{@watched}/app.log", "app\n")
+      watched = File.expand_path(@watched)
+      params = { "follow_inodes" => "true", "pos_file" => "#{watched}/tail.pos" }
+
+      Dir.chdir(watched) do
+        path = "*.log,#{watched}/*.log,app.log"
+        expected, = expanded_paths(path, params)
+        paths, = expanded_paths(path, params.merge("follow_symlinks" => "false"))
+        assert_equal ["app.log"], expected
+        assert_equal expected, paths
+      end
+    end
+
+    test "keeps listing the other paths after the current directory of a relative path is removed" do
+      omit "The current directory can't be removed on Windows" if Fluent.windows?
+
+      File.binwrite("#{@watched}/app.log", "app\n")
+      watched = File.expand_path(@watched)
+      gone = File.expand_path("#{@tmp_dir}/gone")
+      FileUtils.mkdir_p(gone)
+
+      Dir.chdir(gone) do
+        d = create_driver(tail_config("*.log,#{watched}/*.log", "follow_symlinks" => "false"), false)
+        Dir.rmdir(gone)
+        assert_equal ["#{watched}/app.log"], d.instance.expand_paths.values.map(&:path)
+      end
+    end
+
+    def paths_after_removing_current_dir(path, params = {})
+      gone = File.expand_path("#{@tmp_dir}/gone")
+      FileUtils.mkdir_p(gone)
+      Dir.chdir(gone) do
+        drivers = ["true", "false"].map { |follow| create_driver(tail_config(path, params.merge("follow_symlinks" => follow)), false) }
+        Dir.rmdir(gone)
+        drivers.map { |d| d.instance.expand_paths.values.map(&:path).sort }
+      end
+    end
+
+    test "keeps listing a relative path with .. after the current directory is removed" do
+      omit "The current directory can't be removed on Windows" if Fluent.windows?
+
+      File.binwrite("#{@watched}/app.log", "app\n")
+      expected, paths = paths_after_removing_current_dir("../watched/*.log")
+      omit "The parent of a removed directory can't be reached here" if expected.empty?
+      assert_equal expected, paths
+    end
+
+    test "keeps listing the files of braces of absolute paths after the current directory is removed" do
+      omit "The current directory can't be removed on Windows" if Fluent.windows?
+
+      File.binwrite("#{@watched}/app.log", "app\n")
+      watched = File.expand_path(@watched)
+      expected, paths = paths_after_removing_current_dir("{#{watched},#{watched}/none}/*.log", "path_delimiter" => "|", "glob_policy" => "always")
+      assert_equal ["#{watched}/app.log"], expected
+      assert_equal expected, paths
+    end
+
+    test "excludes a directory link which braces of absolute and relative paths find after the current directory is removed" do
+      omit "The current directory can't be removed on Windows" if Fluent.windows?
+
+      watched = File.expand_path(@watched)
+      symlink(@other_dir, "#{watched}/alias")
+      gone = File.expand_path("#{@tmp_dir}/gone")
+      FileUtils.mkdir_p(gone)
+
+      Dir.chdir(gone) do
+        drivers = [["#{watched}/alias", "../other"], ["../other", "#{watched}/alias"]].map { |alternatives|
+          path = "{#{alternatives.join(",")}}/*.log|#{watched}/alias/other.log"
+          create_driver(tail_config(path, "follow_symlinks" => "false", "path_delimiter" => "|", "glob_policy" => "always"), false)
+        }
+        Dir.rmdir(gone)
+        omit "The parent of a removed directory can't be reached here" unless File.exist?("../other/other.log")
+        drivers.each { |d| assert_equal ["../other/other.log"], d.instance.expand_paths.values.map(&:path) }
+      end
+    end
+
+    data("as it is" => false, "without a drive" => true)
+    test "excludes a file in a directory link which braces of absolute paths find, in any current directory" do |without_drive|
+      omit "Only Windows has drives" if without_drive && !Fluent.windows?
+
+      FileUtils.mkdir_p("#{@watched}/real")
+      File.binwrite("#{@watched}/real/app.log", "app\n")
+      symlink(@other_dir, "#{@watched}/linkdir")
+      watched = File.expand_path(@watched)
+      watched = watched.sub(/\A[A-Za-z]:/, "") if without_drive
+      deep = File.expand_path("#{@tmp_dir}/#{Array.new(20) { |i| "d#{i}" }.join("/")}")
+      FileUtils.mkdir_p(deep)
+
+      Dir.chdir(deep) do
+        paths, d = expanded_paths("{#{watched}/linkdir,#{watched}/real}/*.log", "follow_symlinks" => "false", "path_delimiter" => "|", "glob_policy" => "always")
+        assert_equal ["#{watched}/real/app.log"], paths
+        assert_equal 1, refused_logs(d).size
+      end
+    end
+
+    test "counts a path for a file which limit_recently_modified leaves out" do
+      FileUtils.mkdir_p("#{@watched}/logs")
+      symlink(@other_dir, "#{@watched}/logs/link")
+      old = Time.now - 120
+      File.utime(old, old, "#{@other_dir}/other.log")
+
+      paths, d = expanded_paths("#{@watched}/logs/*/*.log,#{@watched}/logs/link/other.log", "follow_symlinks" => "false", "limit_recently_modified" => "60s")
+      assert_equal [], paths
+      assert_equal 1, refused_logs(d).size
+    end
+
+    test "warns again about a link which is gone and comes back" do
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+      d = create_driver(tail_config("#{@watched}/*.log", "follow_symlinks" => "false"), false)
+      d.instance.expand_paths
+      File.unlink("#{@watched}/link.log")
+      d.instance.expand_paths
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+      d.instance.expand_paths
+      assert_equal 2, refused_logs(d).size
+    end
+
+    test "counts the directories of a path with an empty component in the same way" do
+      File.binwrite("#{@watched}/app.log", "app\n")
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+      symlink(@watched, "#{@tmp_dir}/alias")
+
+      paths, d = expanded_paths("#{@tmp_dir}//alias//*.log", "follow_symlinks" => "false")
+      assert_equal ["#{@tmp_dir}//alias//app.log"], paths
+      assert_equal 1, refused_logs(d).size
+    end
+  end
+
   sub_test_case "refresh of pos file" do
     test 'type of pos_file_compaction_interval is time' do
       tail = {
