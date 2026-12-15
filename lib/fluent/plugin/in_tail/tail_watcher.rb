@@ -54,6 +54,10 @@ module Fluent::Plugin
       def rotate_wait=(value)
         @rotate_wait = value
       end
+
+      def shutting_down?
+        !@shutdown_start_time.nil?
+      end
       attr_reader :pe
       attr_reader :file_feed
       attr_accessor :unwatched  # This is used for removing position entry from PositionFile

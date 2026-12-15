@@ -608,8 +608,8 @@ module Fluent::Plugin
         # Should ensure to read all contents before closing it, with keeping throttling.
         start_time_to_wait = Fluent::Clock.now
         timer = timer_execute(:in_tail_close_watcher, 1, repeat: true) do
-          # Without the watch timer, nothing else notifies a watcher whose path has been rotated away.
-          unless @enable_watch_timer
+          # A rotated watcher can miss its regular notification before this timer runs.
+          if shared_read_bytes_limit? || !@enable_watch_timer
             begin
               tw.read_more
             rescue => e
@@ -618,7 +618,8 @@ module Fluent::Plugin
             end
           end
           elapsed = Fluent::Clock.now - start_time_to_wait
-          if tw.eof? && elapsed >= @rotate_wait
+          close_ready = shared_read_bytes_limit? ? tw.drained? : tw.eof?
+          if close_ready && elapsed >= @rotate_wait
             timer.detach
             @tails_rotate_wait.delete(tw)
             detach_watcher(tw, ino)

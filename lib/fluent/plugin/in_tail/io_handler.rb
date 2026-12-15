@@ -161,16 +161,13 @@ module Fluent::Plugin
             end
           end
 
-          def limit_reached?(limit, reader, log: nil, path: nil, priority: true)
+          def limit_reached?(limit, reader, log: nil, path: nil, priority: true, shared_window: true)
             return false if limit < 0
 
             @mutex.synchronize do
-              if window_expired?
-                reset_window
-                return false
-              end
+              reset_window if shared_window && window_expired?
 
-              active_reader = @readers.find { |registered_reader| !registered_reader.drained? }
+              active_reader = @readers.find { |registered_reader| registered_reader.priority_active? }
               return true if priority && reader && active_reader && active_reader != reader
               return false if @number_bytes_read < limit
 
@@ -232,6 +229,7 @@ module Fluent::Plugin
           @notify_pending = false
           @pending_position = nil
           @pending_read_more = false
+          @last_read_position = nil
 
           @log.info "following tail of #{@path}"
         end
@@ -279,6 +277,16 @@ module Fluent::Plugin
           @eof && @lines.empty? && !@async_pending
         end
 
+        def priority_active?
+          return true unless @lines.empty? && !@async_pending
+          return false if @eof
+          return true unless @io && !@io.closed?
+
+          @io.stat.size > @io.pos
+        rescue
+          true
+        end
+
         def pending?
           @async_pending
         end
@@ -311,11 +319,15 @@ module Fluent::Plugin
 
         private
 
+        def final_shutdown_read?
+          @shared_read_bytes_limit && @watcher.detached? && @watcher.rotate_wait? && @watcher.shutting_down?
+        end
+
         def limit_bytes_per_second_reached?
-          return false if @shared_read_bytes_limit && @watcher.detached? && @watcher.rotate_wait?
+          return false if final_shutdown_read?
 
           priority = @shutdown_mutex.synchronize { @shutdown_start_time.nil? }
-          @read_bytes_limit_state.limit_reached?(@read_bytes_limit_per_second, self, log: @log, path: @watcher.path, priority: priority)
+          @read_bytes_limit_state.limit_reached?(@read_bytes_limit_per_second, self, log: @log, path: @watcher.path, priority: priority, shared_window: @shared_read_bytes_limit)
         end
 
         def should_shutdown_now?
@@ -337,8 +349,9 @@ module Fluent::Plugin
           @pending_read_more = true unless @lines.empty?
 
           byte_limit_reached = limit_bytes_per_second_reached?
-          if byte_limit_reached || group_watcher&.limit_lines_reached?(@path)
-            if byte_limit_reached && @shared_read_bytes_limit
+          group_limit_reached = group_watcher&.limit_lines_reached?(@path)
+          if byte_limit_reached || group_limit_reached
+            if byte_limit_reached && !group_limit_reached && !@read_error && @shared_read_bytes_limit
               preserve_io
               @eof = false unless eof_current?
             end
@@ -365,6 +378,7 @@ module Fluent::Plugin
 
                     n_lines_before_read = @lines.size
                     has_skipped_line = @fifo.read_lines(@lines) || has_skipped_line
+                    @last_read_position = io.pos - @fifo.reading_bytesize
                     group_watcher&.update_lines_read(@path, @lines.size - n_lines_before_read)
 
                     group_watcher_limit = group_watcher&.limit_lines_reached?(@path)
@@ -390,19 +404,24 @@ module Fluent::Plugin
                 end
               end
 
+              position = @last_read_position || (io.pos - @fifo.reading_bytesize if io)
               if @lines.empty?
-                @watcher.pe.update_pos(io.pos - @fifo.reading_bytesize) if has_skipped_line
+                @watcher.pe.update_pos(position) if has_skipped_line && position
               else
                 received = @receive_lines.call(@lines, @watcher)
                 if received == ASYNC_PENDING
-                  @pending_position = io.pos - @fifo.reading_bytesize
+                  @pending_position = position
                   @pending_read_more ||= read_more
                   @async_pending = true
                   read_more = false
                 elsif received
-                  @watcher.pe.update_pos(io.pos - @fifo.reading_bytesize)
+                  if position
+                    @watcher.pe.update_pos(position)
+                    io.seek(position) if io && io.pos < position
+                  end
                   @lines.clear
                   @pending_read_more = false
+                  read_more = true if final_shutdown_read?
                 else
                   # A rejected worker submission must retain the continuation for retry.
                   @pending_read_more ||= read_more
@@ -451,7 +470,10 @@ module Fluent::Plugin
         end
 
         def with_io
-          return if @read_error
+          if @read_error && @watcher.rotate_wait?
+            yield nil
+            return
+          end
 
           if @open_on_every_update
             io = open
@@ -465,6 +487,7 @@ module Fluent::Plugin
             yield @io
             @eof = true if @io.nil?
           end
+          @read_error = false
         rescue WatcherSetupError => e
           close
           @eof = true
