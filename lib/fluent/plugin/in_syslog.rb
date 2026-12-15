@@ -322,7 +322,7 @@ module Fluent::Plugin
           if @emit_unmatched_lines
             emit_unmatched(data, sock)
           end
-          log.warn "failed to parse message", data: loggable_message(data)
+          log.on_warn { log.warn "failed to parse message", data: loggable_message(data) }
           return
         end
 
@@ -332,7 +332,7 @@ module Fluent::Plugin
           if @emit_unmatched_lines
             emit_unmatched(data, sock)
           end
-          log.warn "invalid syslog priority", data: loggable_message(data)
+          log.on_warn { log.warn "invalid syslog priority", data: loggable_message(data) }
           return
         end
         facility = FACILITY_MAP[pri >> 3]
@@ -350,7 +350,7 @@ module Fluent::Plugin
       if @emit_unmatched_lines
         emit_unmatched(data, sock)
       end
-      log.error "invalid input", data: loggable_message(data), error: loggable_error(e)
+      log.on_error { log.error "invalid input", data: loggable_message(data), error: loggable_error(e) }
       log.error_backtrace
     end
 

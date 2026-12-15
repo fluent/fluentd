@@ -645,6 +645,7 @@ EOS
 
       assert_equal(1, records.size)
       assert_equal("\x01".b, records.first['data'])
+      assert_include(records.first['message'], 'data="\\x01"')
       assert_nothing_raised { JSON.generate(records.first) }
     end
 
@@ -653,6 +654,14 @@ EOS
 
       assert_equal(1, records.size)
       assert_include(records.first['error'], 'Fluent::Plugin::Parser::ParserError')
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'log a parser error with valid UTF-8 data as UTF-8' do
+      records = log_event_records("<6>café x".b, regexp_ok, regexp_parse)
+
+      assert_equal(1, records.size)
+      assert_include(records.first['error'], 'café')
       assert_nothing_raised { JSON.generate(records.first) }
     end
   end
