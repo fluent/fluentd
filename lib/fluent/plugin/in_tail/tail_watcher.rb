@@ -148,6 +148,10 @@ module Fluent::Plugin
         @io_handler.nil? || @io_handler.drained?
       end
 
+      def work_left?
+        !@io_handler.nil? && @io_handler.work_left?
+      end
+
       def pending?
         @io_handler&.pending? || false
       end

@@ -623,7 +623,7 @@ module Fluent::Plugin
             end
           end
           elapsed = Fluent::Clock.now - start_time_to_wait
-          close_ready = shared_read_bytes_limit? ? tw.drained? : tw.eof?
+          close_ready = shared_read_bytes_limit? ? !tw.work_left? : tw.eof?
           if close_ready && elapsed >= @rotate_wait
             timer.detach
             @tails_rotate_wait.delete(tw)

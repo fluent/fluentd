@@ -1054,7 +1054,7 @@ class TailInputTest < Test::Unit::TestCase
             wait_for_rotation_test_events(d, "a", 256)
 
             FileUtils.cp(path, "#{path}.1")
-            File.truncate(path, 0)
+            Fluent::FileWrapper.open(path, "wb") {}
             write_rotation_test_lines(path, "b", 100)
             notify_rotation_test_watchers(d)
             assert_equal(100, rotation_test_event_count(d, "b"))
@@ -1192,10 +1192,12 @@ class TailInputTest < Test::Unit::TestCase
 
             original_open = Fluent::FileWrapper.method(:open)
             wrapper_singleton = Fluent::FileWrapper.singleton_class
-            failed = false
+            fail_open = true
+            open_failed = false
             wrapper_singleton.send(:define_method, :open) do |*args, **kwargs, &block|
-              unless failed
-                failed = true
+              if fail_open && args.first == path
+                fail_open = false
+                open_failed = true
                 raise Errno::EMFILE, "test open error"
               end
               original_open.call(*args, **kwargs, &block)
@@ -1206,6 +1208,7 @@ class TailInputTest < Test::Unit::TestCase
               wrapper_singleton.send(:define_method, :open, original_open)
             end
 
+            assert_true(open_failed)
             assert_equal(1, d.instance.instance_variable_get(:@tails_rotate_wait).size)
             move_frozen_clock_forward(2.1)
             notify_rotation_test_watchers(d)
@@ -1214,6 +1217,8 @@ class TailInputTest < Test::Unit::TestCase
         ensure
           Fluent::Clock.return
         end
+
+        assert_equal(1, rotation_test_event_count(d, "b"))
       end
 
       def test_current_file_resumes_after_transient_read_error
@@ -1305,12 +1310,113 @@ class TailInputTest < Test::Unit::TestCase
         end
       end
 
-      def test_close_timer_respects_shared_quota_and_retries_late_write_later
+      def test_read_error_resumes_after_partial_line_bytes_once
+        path = "#{@tmp_dir}/tail.txt"
+        Fluent::FileWrapper.open(path, "wb") {}
+
+        d = create_driver(rotation_throttle_config(Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ))
+        Fluent::Clock.freeze
+        begin
+          d.run(timeout: 10) do
+            notify_rotation_test_watchers(d)
+            watcher = d.instance.instance_variable_get(:@tails).values.first
+            io = watcher.instance_variable_get(:@io_handler).instance_variable_get(:@io)
+            original_readpartial = io.method(:readpartial)
+            calls = 0
+            io.define_singleton_method(:readpartial) do |length, buffer|
+              calls += 1
+              raise IOError, "test read error" if calls == 2
+              original_readpartial.call(length, buffer)
+            end
+
+            Fluent::FileWrapper.open(path, "ab") { |f| f.write("complete\npart") }
+            notify_rotation_test_watchers(d)
+            Fluent::FileWrapper.open(path, "ab") { |f| f.write("tail\n") }
+            move_frozen_clock_forward(1.1)
+            notify_rotation_test_watchers(d)
+          end
+        ensure
+          Fluent::Clock.return
+        end
+
+        messages = d.events.map { |event| event[2]["message"] }
+        assert_equal(["complete", "parttail"], messages)
+      end
+
+      def test_rotated_watcher_closes_when_limit_is_reached_exactly_at_eof
+        limit_bytes = Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ
+        path = "#{@tmp_dir}/tail.txt"
+        write_rotation_test_lines(path, "a", 256)
+
+        d = create_driver(rotation_throttle_config(limit_bytes))
+        Fluent::Clock.freeze
+        begin
+          d.run(timeout: 10) do
+            wait_for_rotation_test_events(d, "a", 256)
+            FileUtils.mv(path, "#{path}.1")
+            write_rotation_test_lines(path, "b", 256)
+            notify_rotation_test_watchers(d)
+            assert_equal(0, rotation_test_event_count(d, "b"))
+
+            move_frozen_clock_forward(1.1)
+            notify_rotation_test_watchers(d)
+            assert_equal(256, rotation_test_event_count(d, "b"))
+
+            move_frozen_clock_forward(1.1)
+            notify_rotation_test_watchers(d)
+            assert_empty(d.instance.instance_variable_get(:@tails_rotate_wait))
+          end
+        ensure
+          Fluent::Clock.return
+        end
+      end
+
+      def test_late_write_restores_priority_after_eof
         limit_bytes = Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ
         path = "#{@tmp_dir}/tail.txt"
         write_rotation_test_lines(path, "a", 1)
 
-        d = create_driver(rotation_throttle_config(limit_bytes, "rotate_wait" => 0.5))
+        d = create_driver(rotation_throttle_config(limit_bytes, "rotate_wait" => 10))
+        Fluent::Clock.freeze
+        begin
+          d.run(timeout: 10) do
+            wait_for_rotation_test_events(d, "a", 1)
+            FileUtils.mv(path, "#{path}.1")
+            write_rotation_test_lines(path, "b", 1024)
+            notify_rotation_test_watchers(d)
+            assert_equal(256, rotation_test_event_count(d, "b"))
+
+            write_rotation_test_lines("#{path}.1", "late", 256)
+            move_frozen_clock_forward(1.1)
+            plugin = d.instance
+            plugin.instance_variable_get(:@tails).values.each(&:on_notify)
+            plugin.instance_variable_get(:@tails_rotate_wait).keys.each(&:on_notify)
+
+            assert_equal(256, rotation_test_event_count(d, "late"))
+            assert_equal(256, rotation_test_event_count(d, "b"))
+          end
+        ensure
+          Fluent::Clock.return
+        end
+      end
+
+      def test_close_timer_keeps_rotated_watcher_with_unread_data_after_held_line
+        limit_bytes = Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ
+        path = "#{@tmp_dir}/tail.txt"
+        write_rotation_test_lines(path, "a", 1)
+
+        d = create_driver(rotation_throttle_config(limit_bytes))
+        reject_once = false
+        router = d.instance.router
+        original_emit_stream = router.method(:emit_stream)
+        router.define_singleton_method(:emit_stream) do |tag, es|
+          if reject_once && es.respond_to?(:size) && es.size == 1
+            reject_once = false
+            raise Fluent::Plugin::Buffer::BufferOverflowError, "test"
+          end
+          original_emit_stream.call(tag, es)
+        end
+
         Fluent::Clock.freeze
         begin
           d.run(timeout: 10) do
@@ -1319,12 +1425,81 @@ class TailInputTest < Test::Unit::TestCase
             Fluent::FileWrapper.open(path, "wb") {}
             notify_rotation_test_watchers(d)
 
+            write_rotation_test_lines("#{path}.1", "held", 1)
+            reject_once = true
+            old_watcher = d.instance.instance_variable_get(:@tails_rotate_wait).keys.first
+            old_watcher.on_notify
+            assert_equal(0, rotation_test_event_count(d, "held"))
+
+            write_rotation_test_lines("#{path}.1", "late", 768)
+            move_frozen_clock_forward(2.1)
+            rotation = d.instance.instance_variable_get(:@tails_rotate_wait).values.first
+            rotation[:timer].on_timer
+
+            assert_equal(1, rotation_test_event_count(d, "held"))
+            assert_equal(1, d.instance.instance_variable_get(:@tails_rotate_wait).size)
+
             move_frozen_clock_forward(1.1)
-            write_rotation_test_lines(path, "b", 256)
+            old_watcher.on_notify
+            assert_equal(256, rotation_test_event_count(d, "late"))
+          end
+        ensure
+          Fluent::Clock.return
+        end
+      end
+
+      def test_shutdown_final_read_still_stops_at_group_line_limit
+        path = "#{@tmp_dir}/tail.txt"
+        write_rotation_test_lines(path, "a", 1)
+        pattern = "/^#{@tmp_dir}\/(?<file>.+)\\.txt$/"
+        rule = create_rule_directive({ "file" => "/.*/" }, 256)
+        config = ROOT_CONFIG +
+                 create_group_directive(pattern, "60s", rule) +
+                 config_element("", "", {
+                                  "path" => path,
+                                  "pos_file" => "#{@tmp_dir}/tail.pos",
+                                  "read_bytes_limit_per_second" => Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ,
+                                  "rotate_wait" => 15,
+                                }) +
+                 SINGLE_LINE_CONFIG +
+                 CONFIG_READ_FROM_HEAD +
+                 CONFIG_DISABLE_STAT_WATCHER
+
+        d = create_driver(config, false)
+        d.run(timeout: 10) do
+          wait_for_rotation_test_events(d, "a", 1)
+          FileUtils.mv(path, "#{path}.1")
+          Fluent::FileWrapper.open(path, "wb") {}
+          notify_rotation_test_watchers(d)
+          write_rotation_test_lines("#{path}.1", "late", 4096)
+        end
+
+        assert_equal(256, rotation_test_event_count(d, "late"))
+      end
+
+      def test_close_timer_respects_shared_quota_and_retries_late_write_later
+        limit_bytes = Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ
+        path = "#{@tmp_dir}/tail.txt"
+        write_rotation_test_lines(path, "a", 1)
+
+        d = create_driver(rotation_throttle_config(limit_bytes))
+        Fluent::Clock.freeze
+        begin
+          d.run(timeout: 10) do
+            wait_for_rotation_test_events(d, "a", 1)
+            FileUtils.mv(path, "#{path}.1")
+            Fluent::FileWrapper.open(path, "wb") {}
             notify_rotation_test_watchers(d)
+
+            move_frozen_clock_forward(2.1)
+            old_watcher = d.instance.instance_variable_get(:@tails_rotate_wait).keys.first
+            old_watcher.on_notify
+
+            write_rotation_test_lines(path, "b", 256)
+            d.instance.instance_variable_get(:@tails)[path].on_notify
             assert_equal(256, rotation_test_event_count(d, "b"))
 
-            write_rotation_test_lines("#{path}.1", "late", 256)
+            write_rotation_test_lines("#{path}.1", "late", 1)
             rotation = d.instance.instance_variable_get(:@tails_rotate_wait).values.first
             rotation[:timer].on_timer
             assert_equal(0, rotation_test_event_count(d, "late"))
@@ -1332,7 +1507,8 @@ class TailInputTest < Test::Unit::TestCase
 
             move_frozen_clock_forward(1.1)
             notify_rotation_test_watchers(d)
-            assert_equal(256, rotation_test_event_count(d, "late"))
+            assert_equal(1, rotation_test_event_count(d, "late"))
+            assert_empty(d.instance.instance_variable_get(:@tails_rotate_wait))
           end
         ensure
           Fluent::Clock.return
@@ -1402,13 +1578,13 @@ class TailInputTest < Test::Unit::TestCase
         write_rotation_test_lines(path, "a", 1)
 
         d = create_driver(rotation_throttle_config(limit_bytes))
-        fail_emit = true
-        emit_attempted = false
+        fail_emit = false
+        rejection_attempted = false
         router = d.instance.router
         original_emit_stream = router.method(:emit_stream)
         router.define_singleton_method(:emit_stream) do |tag, es|
-          if fail_emit
-            emit_attempted = true
+          if fail_emit && es.respond_to?(:size) && es.size == 10
+            rejection_attempted = true
             raise Fluent::Plugin::Buffer::BufferOverflowError, "test"
           end
           original_emit_stream.call(tag, es)
@@ -1417,16 +1593,19 @@ class TailInputTest < Test::Unit::TestCase
         Fluent::Clock.freeze
         begin
           d.run(timeout: 10) do
-            deadline = Fluent::Clock.real_now + 2
-            sleep 0.01 until emit_attempted || Fluent::Clock.real_now >= deadline
-            assert_true(emit_attempted)
+            wait_for_rotation_test_events(d, "a", 1)
 
             FileUtils.mv(path, "#{path}.1")
             write_rotation_test_lines(path, "b", 250)
             notify_rotation_test_watchers(d)
+            assert_equal(250, rotation_test_event_count(d, "b"))
+
             write_rotation_test_lines("#{path}.1", "held", 10)
+            fail_emit = true
             rotated_watcher = d.instance.instance_variable_get(:@tails_rotate_wait).keys.first
             rotated_watcher.on_notify
+            assert_true(rejection_attempted)
+
             fail_emit = false
             rotated_watcher.on_notify
             write_rotation_test_lines("#{path}.1", "late", 1)
@@ -1437,6 +1616,51 @@ class TailInputTest < Test::Unit::TestCase
 
         assert_equal(10, rotation_test_event_count(d, "held"))
         assert_equal(1, rotation_test_event_count(d, "late"))
+      end
+
+      def test_shutdown_final_read_still_stops_at_shutdown_timeout
+        limit_bytes = Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ
+        path = "#{@tmp_dir}/tail.txt"
+        write_rotation_test_lines(path, "a", 1)
+
+        d = create_driver(rotation_throttle_config(limit_bytes))
+        fail_emit = false
+        rejection_attempted = false
+        router = d.instance.router
+        original_emit_stream = router.method(:emit_stream)
+        router.define_singleton_method(:emit_stream) do |tag, es|
+          if fail_emit && es.respond_to?(:size) && es.size == 10
+            rejection_attempted = true
+            raise Fluent::Plugin::Buffer::BufferOverflowError, "test"
+          end
+          sleep 0.1 if rejection_attempted && es.respond_to?(:size) && es.size == 10
+          original_emit_stream.call(tag, es)
+        end
+
+        Fluent::Clock.freeze
+        begin
+          d.run(timeout: 10) do
+            wait_for_rotation_test_events(d, "a", 1)
+            FileUtils.mv(path, "#{path}.1")
+            write_rotation_test_lines(path, "b", 250)
+            notify_rotation_test_watchers(d)
+            write_rotation_test_lines("#{path}.1", "held", 10)
+            fail_emit = true
+            rotated_watcher = d.instance.instance_variable_get(:@tails_rotate_wait).keys.first
+            rotated_watcher.on_notify
+            assert_true(rejection_attempted)
+            fail_emit = false
+            rotated_watcher.on_notify
+            write_rotation_test_lines("#{path}.1", "late", 1)
+            rotated_watcher.instance_variable_get(:@io_handler).shutdown_timeout = 0.05
+            Fluent::Clock.return
+          end
+        ensure
+          Fluent::Clock.return
+        end
+
+        assert_equal(10, rotation_test_event_count(d, "held"))
+        assert_equal(0, rotation_test_event_count(d, "late"))
       end
 
       def test_rotated_file_reads_late_write_after_new_file_uses_window

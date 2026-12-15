@@ -288,14 +288,22 @@ module Fluent::Plugin
           @eof && @lines.empty? && !@async_pending
         end
 
-        def priority_active?
+        def work_left?
           return true unless @lines.empty? && !@async_pending
-          return false if @eof
-          return true unless @io && !@io.closed?
 
-          @io.stat.size > @io.pos
-        rescue
-          true
+          if @io && !@io.closed?
+            begin
+              return @io.stat.size > @io.pos
+            rescue
+              return true
+            end
+          end
+
+          !@eof
+        end
+
+        def priority_active?
+          work_left?
         end
 
         def pending?
@@ -375,6 +383,7 @@ module Fluent::Plugin
             begin
               read_more = false
               has_skipped_line = false
+              retried_lines = !@lines.empty?
 
               if !io.nil? && @lines.empty?
                 begin
@@ -427,13 +436,16 @@ module Fluent::Plugin
                   @async_pending = true
                   read_more = false
                 elsif received
+                  resume_position = position + @fifo.reading_bytesize if position
                   if position
                     @watcher.pe.update_pos(position)
-                    io.seek(position) if io && io.pos < position
+                    io.seek(resume_position) if io && io.pos < resume_position
                   end
                   @lines.clear
                   @pending_read_more = false
-                  read_more = true if final_shutdown_read?
+                  if retried_lines && final_shutdown_read? && !should_shutdown_now? && !group_watcher&.limit_lines_reached?(@path)
+                    read_more = true
+                  end
                 else
                   # A rejected worker submission must retain the continuation for retry.
                   @pending_read_more ||= read_more
