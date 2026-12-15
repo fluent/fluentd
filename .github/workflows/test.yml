@@ -71,6 +71,18 @@ jobs:
         uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
         with:
           ruby-version: ${{ matrix.ruby-version }}
+      # win32-service 2.3.2 takes 30 seconds or more to start a service and sometimes times out (chef/win32-service#85).
+      # Install the fork with the fix that fluent-package bundles. The service runs without Bundler, so Gemfile cannot pick it.
+      # Leave its dependencies to bundle install. Otherwise two versions of ffi are installed and the service fails to load.
+      - name: Install win32-service that fluent-package bundles
+        run: |
+          git init "$env:RUNNER_TEMP\win32-service"
+          Push-Location "$env:RUNNER_TEMP\win32-service"
+          git fetch --depth 1 https://github.com/fluent-plugins-nursery/win32-service.git cfcc2007b3843127329d6a7307a62a927a714327
+          git checkout -q FETCH_HEAD
+          gem build win32-service.gemspec
+          gem install --ignore-dependencies (Get-ChildItem win32-service-*.gem).FullName
+          Pop-Location
       - name: Install dependencies
         run: |
           bundle install

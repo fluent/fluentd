@@ -673,6 +673,73 @@ class TcpInputTest < Test::Unit::TestCase
       assert_equal(%w[1 3], d.events.map { |_tag, _time, record| record["k"] })
       assert(d.logs.any? { |log| log.include?("[warn]: failed to parse message") })
     end
+
+    test "log a parser error that is not valid UTF-8 as valid JSON" do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type regexp
+          expression /^(?<time>[^ ]*) (?<k>.*)$/
+          time_key time
+          time_format %Y-%m-%d
+        </parse>
+        #{data[:extract]}
+      !)
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == "fluent.warn" }
+      d.run(expect_records: 1, timeout: 10) do
+        # Plugin::Base#start copies the global setting, so turn it on after start.
+        d.instance.log.log_event_enabled = true
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send("\xFF x\n".b, 0)
+          sock.send("2026-12-07 v\n", 0)
+        end
+      end
+
+      assert_equal(1, records.size)
+      assert_include(records.first["message"], "failed to parse message")
+      assert_include(records.first["error"], "Fluent::Plugin::Parser::ParserError")
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test "log a frozen parser error" do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type none
+        </parse>
+        #{data[:extract]}
+      !)
+      error = Fluent::Plugin::Parser::ParserError.new("bad \xFF".b).freeze
+      flexmock(d.instance.instance_variable_get(:@parser)).should_receive(:parse).and_raise(error)
+      d.run(timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send("x\n", 0)
+        end
+        waiting(10) { sleep 0.1 until d.logs.any? { |log| log.include?("failed to parse message") } }
+      end
+
+      assert(d.logs.any? { |log| log.include?("[warn]: failed to parse message") })
+    end
+
+    test "log the message that is not valid UTF-8 without escaping it twice" do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type regexp
+          expression /^(?<time>[^ ]*) (?<k>.*)$/
+          time_key time
+          time_format %Y-%m-%d
+        </parse>
+        #{data[:extract]}
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send("\xFF x\n".b, 0)
+          sock.send("2026-12-07 v\n", 0)
+        end
+      end
+
+      log = d.logs.find { |l| l.include?("[warn]: failed to parse message") }
+      assert_include(log, ' message="\\xFF x" size=3')
+    end
   end
 
   sub_test_case "pattern not matched" do
@@ -738,6 +805,67 @@ class TcpInputTest < Test::Unit::TestCase
         log.gsub(/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [-+]\d{4} /, "")
       end
       assert_equal(["[warn]: pattern not matched message=\"#{"a" * max}\" size=#{max + 1}\n"], logs[1..])
+    end
+
+    test "log data that is not valid UTF-8 without escaping it twice" do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+        #{data[:extract]}
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send("a\xFFb\n".b, 0)
+          sock.send('{"k":"v"}' + "\n", 0)
+        end
+      end
+
+      logs = d.logs.collect do |log|
+        log.gsub(/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [-+]\d{4} /, "")
+      end
+      assert_equal(['[warn]: pattern not matched message="a\\xFFb"' + "\n"], logs[1..])
+    end
+
+    test "log ASCII data as before after the connection got bytes that are not ASCII" do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+        #{data[:extract]}
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send("\xFF\n\x01\n".b, 0)
+          sock.send('{"k":"v"}' + "\n", 0)
+        end
+      end
+
+      logs = d.logs.collect do |log|
+        log.gsub(/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [-+]\d{4} /, "")
+      end
+      assert_equal(['[warn]: pattern not matched message="\\xFF"' + "\n", '[warn]: pattern not matched message="\\x01"' + "\n"], logs[1..])
+    end
+
+    test "log valid UTF-8 data that is not ASCII as UTF-8" do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+        #{data[:extract]}
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send("日本\n".b, 0)
+          sock.send('{"k":"v"}' + "\n", 0)
+        end
+      end
+
+      logs = d.logs.collect do |log|
+        log.gsub(/\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [-+]\d{4} /, "")
+      end
+      # The text depends on the default external encoding, so build it in the same way.
+      assert_equal(["[warn]: pattern not matched message=#{"日本".inspect}\n"], logs[1..])
     end
   end
 end

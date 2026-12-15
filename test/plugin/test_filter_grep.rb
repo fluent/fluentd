@@ -334,6 +334,45 @@ class GrepFilterTest < Test::Unit::TestCase
       end
     end
 
+    sub_test_case 'with a binary message' do
+      # in_tcp and in_tail pass lines on as binary strings, so a record value can be one.
+      # A UTF-8 pattern, such as one with \p{Alpha}, can't match those directly.
+      test 'exclude drops a message with non-ASCII bytes too' do
+        conf = %[
+          <exclude>
+            key message
+            pattern /\\p{Alpha}/
+          </exclude>
+        ]
+        filtered_records = filter(conf, ["ascii only".b, "caf\u00e9 latte".b])
+        assert_equal([], filtered_records)
+      end
+
+      test 'regexp keeps a message with non-ASCII bytes only when it matches' do
+        conf = %[
+          <regexp>
+            key message
+            pattern /\\p{Alpha}+ OK\\z/
+          </regexp>
+        ]
+        filtered_records = filter(conf, ["status OK".b, "caf\u00e9 BAD".b, "caf\u00e9 OK".b])
+        assert_equal(['status OK', "caf\u00e9 OK".b], filtered_records.map { |r| r['message'] })
+      end
+
+      test 'Expression#match? retries only binary input that is valid UTF-8' do
+        expression = Fluent::Plugin::GrepFilter::Expression.new(->(record) { record['message'] }, /\p{Alpha}+/)
+        value = "caf\u00e9".b
+        assert_equal("caf\u00e9", expression.match?('message' => value).to_s)
+        assert_equal(Encoding::ASCII_8BIT, value.encoding)
+        assert_raise(Encoding::CompatibilityError) do
+          expression.match?('message' => "\xff".b)
+        end
+        assert_raise(Encoding::CompatibilityError) do
+          expression.match?('message' => "caf\xC3\xA9".b.force_encoding(Encoding::ISO_8859_1))
+        end
+      end
+    end
+
     sub_test_case "and/or section" do
       def records
         [

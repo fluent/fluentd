@@ -58,7 +58,7 @@ class FluentLogEventRouterTest < ::Test::Unit::TestCase
 
   test 'when calling graceful_stop, it flushes all events' do
     event_router = []
-    stub(event_router).emit do |tag, time, record|
+    stub(event_router).emit_without_input_metrics do |tag, time, record|
       event_router.push([tag, time, record])
     end
 
@@ -79,7 +79,7 @@ class FluentLogEventRouterTest < ::Test::Unit::TestCase
 
   test 'when calling stop, it ignores existing events' do
     event_router = []
-    stub(event_router).emit do |tag, time, record|
+    stub(event_router).emit_without_input_metrics do |tag, time, record|
       event_router.push([tag, time, record])
     end
 

@@ -101,6 +101,7 @@ module Fluent::Plugin
       # Per-file state replacing TailWatcher::LineBufferTimerFlusher.
       class FileFeed
         attr_accessor :line_buffer
+        attr_reader :flush_interval
 
         def initialize(line_feeder, flush_interval:, flush_handler:)
           @line_feeder = line_feeder
@@ -123,6 +124,10 @@ module Fluent::Plugin
             @line_buffer = nil
             @start = nil
           end
+        end
+
+        def flush_due?
+          !!@start && Fluent::Clock.now - @start >= @flush_interval
         end
 
         def close(tail_watcher)

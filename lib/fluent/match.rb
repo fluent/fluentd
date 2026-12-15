@@ -135,6 +135,13 @@ module Fluent
 
     def match(str)
       @regex.match?(str)
+    rescue Encoding::CompatibilityError
+      raise unless str.is_a?(String) && str.encoding == Encoding::ASCII_8BIT && @regex.encoding == Encoding::UTF_8
+
+      utf8_str = str.dup.force_encoding(Encoding::UTF_8)
+      raise unless utf8_str.valid_encoding?
+
+      @regex.match?(utf8_str)
     end
   end
 

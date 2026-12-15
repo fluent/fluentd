@@ -38,10 +38,12 @@ module Fluent
       # * TLS session cache/tickets
       # * unix domain sockets
 
-      # stop     : [-]
-      # shutdown : detach server event handler from event loop (event_loop)
-      # close    : close listening sockets
-      # terminate: remote all server instances
+      # stop          : detach and close listening sockets
+      # shutdown      : close connections
+      # after_shutdown: close the connections attached after this, instead of serving them,
+      #                 and close the connections registered after #shutdown once the event loop has stopped
+      # close         : [-]
+      # terminate     : remove all server instances
 
       attr_reader :_servers # for tests
 
@@ -216,12 +218,8 @@ module Fluent
         sock = server_create_tcp_socket(shared, bind, port)
         socket_option_setter.call(sock)
         close_callback = ->(conn){ @_server_mutex.synchronize{ @_server_connections.delete(conn) } }
-        server = Coolio::TCPServer.new(sock, nil, EventHandler::TCPServer, socket_option_setter, close_callback, @log, @under_plugin_development, block) do |conn|
-          unless conn.closing
-            @_server_mutex.synchronize do
-              @_server_connections << conn
-            end
-          end
+        server = StoppableTCPServer.new(sock, nil, EventHandler::TCPServer, socket_option_setter, close_callback, @log, @under_plugin_development, block) do |conn|
+          server_register_connection(conn)
         end
         server.listen(backlog) if backlog
         server
@@ -232,12 +230,8 @@ module Fluent
         sock = server_create_tcp_socket(shared, bind, port)
         socket_option_setter.call(sock)
         close_callback = ->(conn){ @_server_mutex.synchronize{ @_server_connections.delete(conn) } }
-        server = Coolio::TCPServer.new(sock, nil, EventHandler::TLSServer, context, socket_option_setter, close_callback, @log, @under_plugin_development, block) do |conn|
-          unless conn.closing
-            @_server_mutex.synchronize do
-              @_server_connections << conn
-            end
-          end
+        server = StoppableTCPServer.new(sock, nil, EventHandler::TLSServer, context, socket_option_setter, close_callback, @log, @under_plugin_development, block) do |conn|
+          server_register_connection(conn)
         end
         server.listen(backlog) if backlog
         server
@@ -346,6 +340,7 @@ module Fluent
       def stop
         @_server_mutex.synchronize do
           @_servers.each do |si|
+            si.server.save_loop if si.server.is_a?(StoppableTCPServer)
             si.server.detach if si.server.attached?
             # to refuse more connections: (connected sockets are still alive here)
             si.server.close rescue nil
@@ -356,17 +351,27 @@ module Fluent
       end
 
       def shutdown
-        # When it invokes conn.cose, it reduces elements in @_server_connections by close_callback,
-        # and it reduces the number of loops. This prevents the connection closing.
-        # So, it requires invoking #dup to avoid the problem.
-        @_server_connections.dup.each do |conn|
-          conn.close rescue nil
-        end
+        server_close_connections
 
         super
       end
 
+      def after_shutdown
+        # A connection attached after EventLoop#after_shutdown detaches the watchers keeps the loop running.
+        # Do not do this in #shutdown. Clients of in_tcp write and close without an ack, so their records would be lost.
+        server_release_detached_loops
+
+        super
+
+        # The event loop thread can register a connection after #shutdown closed the others.
+        # Close it once the loop has stopped. If the loop still runs after the hard timeout, leave it,
+        # because a callback may hold the loop and its close callback could wait for that callback.
+        server_close_connections unless event_loop_running?
+      end
+
       def terminate
+        # The loop saved by #stop keeps the event loop alive if #after_shutdown was skipped.
+        server_release_detached_loops
         @_servers = []
         super
       end
@@ -406,6 +411,29 @@ module Fluent
         # close-on-exec is set by default in Ruby 2.0 or later (, and it's unavailable on Windows)
         sock.fcntl(Fcntl::F_SETFL, Fcntl::O_NONBLOCK) # nonblock
         sock
+      end
+
+      private
+
+      def server_register_connection(conn)
+        @_server_mutex.synchronize do
+          @_server_connections << conn unless conn.closing
+        end
+      end
+
+      def server_close_connections
+        # When it invokes conn.close, it reduces elements in @_server_connections by close_callback,
+        # and it reduces the number of loops. This prevents the connection closing.
+        # So, it requires invoking #dup to avoid the problem.
+        @_server_connections.dup.each do |conn|
+          conn.close rescue nil
+        end
+      end
+
+      def server_release_detached_loops
+        @_servers.each do |si|
+          si.server.release_detached_loop if si.server.is_a?(StoppableTCPServer)
+        end
       end
 
       # Use string "?" for port, not integer or nil. "?" is clear than -1 or nil in the log.
@@ -526,6 +554,59 @@ module Fluent
         end
       end
 
+      # #stop detaches and closes the server from another thread, which can happen while the event loop
+      # thread accepts a connection. Such a connection is served on the loop the server was attached to,
+      # like the connections accepted before #stop. Once #after_shutdown starts, it is closed instead.
+      class StoppableTCPServer < Coolio::TCPServer
+        def initialize(*args, &block)
+          super
+          @loop_mutex = Mutex.new
+        end
+
+        # Server#stop calls this before #detach. The other detaches, like the one in
+        # EventLoop#after_shutdown, do not save the loop, so the connection is closed.
+        def save_loop
+          @loop_mutex.synchronize do
+            @detached_loop = evloop if attached?
+          end
+        end
+
+        def release_detached_loop
+          @loop_mutex.synchronize do
+            @detached_loop = nil
+          end
+        end
+
+        protected
+
+        # Coolio::Listener#on_readable, except that it ignores the IOError after #stop closed the listening socket
+        def on_readable
+          socket = begin
+                     Fluent.windows? ? @listen_socket.accept : @listen_socket.accept_nonblock
+                   rescue IOError
+                     raise unless @listen_socket.closed?
+                     return
+                   end
+          on_connection(socket)
+        rescue Errno::EAGAIN, Errno::ECONNABORTED
+        end
+
+        # Coolio::Server#on_connection, except that it uses the loop saved by #save_loop
+        def on_connection(socket)
+          connection = @klass.new(socket, *@args)
+          attached = @loop_mutex.synchronize do
+            target = evloop || @detached_loop
+            connection.attach(target) if target
+          end
+          unless attached
+            socket.close
+            return
+          end
+          connection.__send__(:on_connect)
+          @block.call(connection) if @block
+        end
+      end
+
       module EventHandler
         class UDPServer < Coolio::IO
           attr_writer :close_after_write_complete # dummy for consistent method call in callbacks
@@ -537,7 +618,7 @@ module Fluent
 
             @sock = sock
             @max_bytes = max_bytes
-            @flags = flags
+            @flags = flags || 0 # recv accepted nil, but recv_nonblock does not
             @close_socket = close_socket
             @log = log
             @under_plugin_development = under_plugin_development
@@ -552,37 +633,41 @@ module Fluent
             self.define_singleton_method(:on_readable, method(on_readable_impl))
           end
 
+          # Use the nonblocking reads. A blocking read runs without the GVL, and if #stop closes the socket
+          # from another thread at that moment, Ruby drops the datagram it has read.
           def on_readable_without_sock
             begin
-              data = @sock.recv(@max_bytes, @flags)
+              data = @sock.recv_nonblock(@max_bytes, @flags, exception: false)
             rescue Errno::EAGAIN, Errno::EWOULDBLOCK, Errno::EINTR, Errno::ECONNRESET, IOError, Errno::EBADF
               return
             rescue Errno::EMSGSIZE
-              # Windows ONLY: This happens when the data size is larger than `@max_bytes`.
+              # Windows with Ruby < 4.1 ONLY: This happens when the data size is larger than `@max_bytes`.
               @log.info "A received data was ignored since it was too large."
               return
             end
+            return if data == :wait_readable
             @callback.call(data)
           rescue => e
             @log.error "unexpected error in processing UDP data", error: e
-            @log.error_backtrace
+            @log.debug_backtrace
             raise if @under_plugin_development
           end
 
           def on_readable_with_sock
             begin
-              data, addr = @sock.recvfrom(@max_bytes)
+              data, addr = @sock.recvfrom_nonblock(@max_bytes, exception: false)
             rescue Errno::EAGAIN, Errno::EWOULDBLOCK, Errno::EINTR, Errno::ECONNRESET, IOError, Errno::EBADF
               return
             rescue Errno::EMSGSIZE
-              # Windows ONLY: This happens when the data size is larger than `@max_bytes`.
+              # Windows with Ruby < 4.1 ONLY: This happens when the data size is larger than `@max_bytes`.
               @log.info "A received data was ignored since it was too large."
               return
             end
+            return if data == :wait_readable
             @callback.call(data, UDPCallbackSocket.new(@sock, addr, close_socket: @close_socket))
           rescue => e
             @log.error "unexpected error in processing UDP data", error: e
-            @log.error_backtrace
+            @log.debug_backtrace
             raise if @under_plugin_development
           end
         end

@@ -84,6 +84,14 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       raise
     end
   end
+  # num_errors (#update_retry_state) and the secondary success log (#commit_write) are written
+  # under @retry_mutex before the retry state is updated. Take the mutex to wait for the update.
+  def wait_for_retry_state_update
+    @i.instance_variable_get(:@retry_mutex).synchronize {}
+  end
+  def secondary_success_count
+    @i.log.out.logs.count{|l| l.include?("[warn]: retry succeeded by secondary.") }
+  end
   def dummy_event_stream
     Fluent::ArrayEventStream.new([
       [ event_time('2016-04-13 18:33:00'), {"name" => "moris", "age" => 36, "message" => "data1"} ],
@@ -223,14 +231,13 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = Time.parse('2016-04-13 18:33:31 -0700')
       Timecop.freeze( now )
 
-      @i.emit_events("test.tag.2", dummy_event_stream())
-
       assert_equal 0, @i.write_count
       assert_equal 0, @i.num_errors
 
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -247,22 +254,10 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = first_failure + 60 * 0.8 + 1 # to step from primary to secondary
       Timecop.freeze( now )
 
-      unless @i.retry.secondary?
-        @i.enqueue_thread_wait
-        @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
-
-        prev_write_count = @i.write_count
-        prev_num_errors = @i.num_errors
-
-        # next step is on secondary
-        now = first_failure + 60 * 0.8 + 10
-        Timecop.freeze( now )
-      end
-
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
-      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
+      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && secondary_success_count > 0 }
+      wait_for_retry_state_update
 
       current_write_count = @i.write_count
       current_num_errors = @i.num_errors
@@ -276,7 +271,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       assert_equal [ 'test.tag.1', event_time('2016-04-13 18:33:32').to_i, {"name" => "moris", "age" => 36, "message" => "data3"} ], written[2]
 
       logs = @i.log.out.logs
-      waiting(4){ sleep 0.1 until logs.any?{|l| l.include?("[warn]: retry succeeded by secondary.") } }
       assert{ logs.any?{|l| l.include?("[warn]: retry succeeded by secondary.") } }
     end
 
@@ -304,8 +298,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = Time.parse('2016-04-13 18:33:31 -0700')
       Timecop.freeze( now )
 
-      @i.emit_events("test.tag.2", dummy_event_stream())
-
       assert_equal 0, @i.write_count
       assert_equal 0, @i.num_errors
       assert_equal 0, @i.write_secondary_count
@@ -313,6 +305,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -329,22 +322,10 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = first_failure + 60 * 0.8 + 1 # to step from primary to secondary
       Timecop.freeze( now )
 
-      unless @i.retry.secondary?
-        @i.enqueue_thread_wait
-        @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
-
-        prev_write_count = @i.write_count
-        prev_num_errors = @i.num_errors
-
-        # next step is on secondary
-        now = first_failure + 60 * 0.8 + 10
-        Timecop.freeze( now )
-      end
-
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
-      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
+      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && secondary_success_count > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.write_count > prev_write_count }
       assert{ @i.num_errors == prev_num_errors }
@@ -358,7 +339,6 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       assert_equal [ 'test.tag.1', event_time('2016-04-13 18:33:32').to_i, {"name" => "moris", "age" => 36, "message" => "data3"} ], written[2]
 
       logs = @i.log.out.logs
-      waiting(4){ sleep 0.1 until logs.any?{|l| l.include?("[warn]: retry succeeded by secondary.") } }
       assert{ logs.any?{|l| l.include?("[warn]: retry succeeded by secondary.") } }
     end
 
@@ -387,14 +367,13 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = Time.parse('2016-04-13 18:33:31 -0700')
       Timecop.freeze( now )
 
-      @i.emit_events("test.tag.2", dummy_event_stream())
-
       assert_equal 0, @i.write_count
       assert_equal 0, @i.num_errors
 
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -411,22 +390,9 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = first_failure + 60 * 0.8 + 1 # to step from primary to secondary
       Timecop.freeze( now )
 
-      unless @i.retry.secondary?
-        @i.enqueue_thread_wait
-        @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
-
-        prev_write_count = @i.write_count
-        prev_num_errors = @i.num_errors
-
-        # next step is on secondary
-        now = first_failure + 60 * 0.8 + 10
-        Timecop.freeze( now )
-      end
-
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
-      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
+      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && written.size >= 3 }
 
       assert{ @i.write_count > prev_write_count }
       assert{ @i.num_errors == prev_num_errors }
@@ -582,14 +548,13 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = Time.parse('2016-04-13 18:33:31 -0700')
       Timecop.freeze( now )
 
-      @i.emit_events("test.tag.2", dummy_event_stream())
-
       assert_equal 0, @i.write_count
       assert_equal 0, @i.num_errors
 
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -606,22 +571,9 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       now = first_failure + 60 * 0.8 + 1 # to step from primary to secondary
       Timecop.freeze( now )
 
-      unless @i.retry.secondary?
-        @i.enqueue_thread_wait
-        @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
-
-        prev_write_count = @i.write_count
-        prev_num_errors = @i.num_errors
-
-        # next step is on secondary
-        now = first_failure + 60 * 0.8 + 10
-        Timecop.freeze( now )
-      end
-
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
-      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
+      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && written.size >= 3 }
 
       assert{ @i.write_count > prev_write_count }
       assert{ @i.num_errors == prev_num_errors }
@@ -646,6 +598,38 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       logs = @i.log.out.logs
       waiting(4){ sleep 0.1 until logs.any?{|l| l.include?("[warn]: retry succeeded by secondary.") } }
       assert{ logs.any?{|l| l.include?("[warn]: retry succeeded by secondary.") } }
+    end
+
+    test 'a delayed commit from the secondary ends the retry while another chunk is still queued' do
+      priconf = config_element('buffer','tag',{'flush_thread_count' => 0, 'queued_chunks_limit_size' => 10, 'retry_type' => :periodic, 'retry_wait' => 1, 'retry_timeout' => 60, 'retry_secondary_threshold' => 0.1, 'retry_randomize' => false})
+      secconf = config_element('secondary','',{'@type' => 'output_secondary_test2'})
+      @i.configure(config_element('ROOT','',{},[priconf,secconf]))
+      @i.register(:prefer_buffered_processing){ true }
+      @i.register(:prefer_delayed_commit){ false }
+      @i.register(:write){|chunk| raise "yay, your #write must fail" }
+      @i.secondary.register(:prefer_delayed_commit){ true }
+      @i.secondary.register(:try_write){|chunk| }
+      @i.start
+      @i.after_start
+
+      now = Time.parse('2016-04-13 18:33:30 -0700')
+      Timecop.freeze( now )
+      @i.emit_events("test.tag.1", dummy_event_stream())
+      @i.emit_events("test.tag.2", dummy_event_stream())
+      @i.buffer.enqueue_all
+      first, second = @i.buffer.queue.to_a
+
+      @i.send(:try_flush)
+      Timecop.freeze( now + 10 ) # past retry_timeout * retry_secondary_threshold
+      assert_true @i.retry.secondary?
+      @i.send(:try_flush)
+      assert_equal [first.unique_id], @i.buffer.dequeued.keys
+      assert_equal [second.unique_id], @i.buffer.queue.map(&:unique_id)
+
+      @i.secondary.commit_write(first.unique_id)
+
+      assert_nil @i.retry
+      assert_equal [second.unique_id], @i.buffer.queue.map(&:unique_id)
     end
 
     test 'secondary plugin can do delayed commit even if primary does not do it, and non-committed chunks will be rollbacked by primary' do
@@ -681,6 +665,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size == 2 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -704,7 +689,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
 
-      waiting(4){ sleep 0.1 until chunks.size == 2 }
+      waiting(4){ sleep 0.1 until chunks.size == 2 && written.size >= 6 }
 
       assert{ @i.write_count > prev_write_count }
       assert{ @i.num_errors == prev_num_errors }
@@ -776,6 +761,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -795,17 +781,17 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       Timecop.freeze( now )
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
-      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
+      waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+      wait_for_retry_state_update
 
-      assert{ @i.write_count > prev_write_count }
-      assert{ @i.num_errors > prev_num_errors }
+      assert{ @i.write_count == prev_write_count + 1 }
+      assert{ @i.num_errors == prev_num_errors + 1 }
 
       assert @i.retry
 
       assert_equal 3, (@i.next_flush_time - Time.now)
 
       logs = @i.log.out.logs
-      waiting(4){ sleep 0.1 until logs.any?{|l| l.include?("[warn]: failed to flush the buffer with secondary output.") } }
       assert{ logs.any?{|l| l.include?("[warn]: failed to flush the buffer with secondary output.") } }
     end
   end
@@ -849,6 +835,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -857,20 +844,26 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       assert{ @i.num_errors > 0 }
 
       prev_write_count = @i.write_count
-      first_failure = @i.retry.start
+      prev_num_errors = @i.num_errors
+      prev_success_count = secondary_success_count
+      first_retry = @i.retry
+      first_failure = first_retry.start
 
       20.times do |i| # large enough
         now = @i.next_flush_time
         Timecop.freeze( now )
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
+        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && (@i.num_errors > prev_num_errors || secondary_success_count > prev_success_count) }
+        wait_for_retry_state_update
 
         assert{ @i.write_count > prev_write_count }
 
-        break if @i.buffer.queue.size == 0
+        break if secondary_success_count > prev_success_count
 
         prev_write_count = @i.write_count
+        prev_num_errors = @i.num_errors
+        prev_success_count = secondary_success_count
       end
 
       assert{ @i.write_secondary_count > 0 }
@@ -879,7 +872,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
 
       assert{ now >= first_failure + 60 * 0.8 }
 
-      assert_nil @i.retry
+      assert_not_same first_retry, @i.retry
 
       assert_equal [ 'test.tag.1', event_time('2016-04-13 18:33:00').to_i, {"name" => "moris", "age" => 36, "message" => "data1"} ], written[0]
       assert_equal [ 'test.tag.1', event_time('2016-04-13 18:33:13').to_i, {"name" => "moris", "age" => 36, "message" => "data2"} ], written[1]
@@ -919,6 +912,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       @i.enqueue_thread_wait
       @i.flush_thread_wakeup
       waiting(4){ sleep 0.1 until @i.write_count > 0 && @i.num_errors > 0 }
+      wait_for_retry_state_update
 
       assert{ @i.buffer.queue.size > 0 }
       assert{ @i.buffer.queue.first.metadata.tag == 'test.tag.1' }
@@ -929,7 +923,8 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
       prev_write_count = @i.write_count
       prev_num_errors = @i.num_errors
 
-      first_failure = @i.retry.start
+      first_retry = @i.retry
+      first_failure = first_retry.start
 
       20.times do |i| # large enough
         now = @i.next_flush_time
@@ -943,10 +938,11 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
         Timecop.freeze( now )
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
+        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+        wait_for_retry_state_update
 
-        assert{ @i.write_count > prev_write_count }
-        assert{ @i.num_errors > prev_num_errors }
+        assert{ @i.write_count == prev_write_count + 1 }
+        assert{ @i.num_errors == prev_num_errors + 1 }
 
         prev_write_count = @i.write_count
         prev_num_errors = @i.num_errors
@@ -965,6 +961,7 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
 
       assert{ (@i.next_flush_time - Time.now) <= 2 } # <= retry_wait (1s) * base (2) ** 1
 
+      secondary_writes_at_switch = @i.write_secondary_count
       20.times do |i| # large enough again
         now = @i.next_flush_time
         # p({i: i, now: now, diff: (now - Time.now)})
@@ -975,12 +972,17 @@ class BufferedOutputSecondaryTest < Test::Unit::TestCase
         Timecop.freeze( now )
         @i.enqueue_thread_wait
         @i.flush_thread_wakeup
-        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count }
+        waiting(4){ sleep 0.1 until @i.write_count > prev_write_count && @i.num_errors > prev_num_errors }
+        wait_for_retry_state_update
 
         assert{ @i.write_count > prev_write_count }
         assert{ @i.num_errors > prev_num_errors }
+        assert_equal secondary_writes_at_switch + i + 1, @i.write_secondary_count
 
-        break if @i.buffer.queue.size == 0
+        break unless @i.retry.equal?(first_retry)
+
+        prev_write_count = @i.write_count
+        prev_num_errors = @i.num_errors
       end
 
       logs = @i.log.out.logs
