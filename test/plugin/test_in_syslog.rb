@@ -514,6 +514,85 @@ EOS
     compare_unmatched_lines_test_result(d.events, tests, {address: address})
   end
 
+  sub_test_case 'logging received data' do
+    regexp_parse = [
+      '<parse>',
+      '  @type regexp',
+      '  expression /^(?<time>[^ ]*) (?<k>.*)$/',
+      '  time_key time',
+      '  time_format %Y-%m-%d',
+      '  with_priority false',
+      '</parse>',
+    ]
+    syslog_ok = '<6>Sep 10 00:00:00 localhost logger: ok'
+    regexp_ok = '<6>2026-12-07 v'
+
+    # The second message is parsed, so the event it emits tells us that the
+    # first one has already been handled and its log event is there.
+    def log_event_records(bad_message, good_message, parse_config)
+      d = create_driver(([ipv4_config] + parse_config).join("\n"))
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag.start_with?('fluent.') }
+      d.run(expect_emits: 1, timeout: 10) do
+        # Plugin::Base#start copies the global setting, so turn it on after start.
+        d.instance.log.log_event_enabled = true
+        u = UDPSocket.new
+        u.connect('127.0.0.1', @port)
+        u.send(bad_message, 0)
+        u.send(good_message, 0)
+      end
+      assert_equal(1, d.events.size, 'the parsed message was not emitted')
+      records
+    end
+
+    data('failed to parse message' => ["a\xFFb", syslog_ok, []],
+         'invalid syslog priority' => ["<999>Sep 10 00:00:00 host app: a\xFFb", syslog_ok, []],
+         'invalid input' => ["<6>a\xFFb x", regexp_ok, regexp_parse])
+    test 'log data that is not valid UTF-8 as valid JSON' do |(message, good_message, parse_config)|
+      records = log_event_records(message.b, good_message, parse_config)
+
+      assert_equal(1, records.size)
+      assert_equal(message.b.dump, records.first['data'])
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    data('failed to parse message' => ["café", syslog_ok, []],
+         'invalid syslog priority' => ["<999>Sep 10 00:00:00 host app: café", syslog_ok, []],
+         'invalid input' => ["<6>café x", regexp_ok, regexp_parse])
+    test 'log valid UTF-8 data that is not ASCII as UTF-8' do |(message, good_message, parse_config)|
+      records = log_event_records(message.b, good_message, parse_config)
+
+      assert_equal(1, records.size)
+      assert_equal([message, Encoding::UTF_8], [records.first['data'], records.first['data'].encoding])
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'log ASCII data as before' do
+      records = log_event_records("\x01".b, syslog_ok, [])
+
+      assert_equal(1, records.size)
+      assert_equal("\x01".b, records.first['data'])
+      assert_include(records.first['message'], 'data="\\x01"')
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'log a parser error that is not valid UTF-8 as valid JSON' do
+      records = log_event_records("<6>a\xFFb x".b, regexp_ok, regexp_parse)
+
+      assert_equal(1, records.size)
+      assert_include(records.first['error'], 'Fluent::Plugin::Parser::ParserError')
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'log a parser error with valid UTF-8 data as UTF-8' do
+      records = log_event_records("<6>café x".b, regexp_ok, regexp_parse)
+
+      assert_equal(1, records.size)
+      assert_include(records.first['error'], 'café')
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+  end
+
   def test_send_keepalive_packet_is_disabled_by_default
     port = unused_port(protocol: :tcp)
     d = create_driver(ipv4_config(port) + %[

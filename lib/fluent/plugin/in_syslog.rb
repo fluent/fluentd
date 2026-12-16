@@ -322,7 +322,7 @@ module Fluent::Plugin
           if @emit_unmatched_lines
             emit_unmatched(data, sock)
           end
-          log.warn "failed to parse message", data: data
+          log.on_warn { log.warn "failed to parse message", data: loggable_message(data) }
           return
         end
 
@@ -332,7 +332,7 @@ module Fluent::Plugin
           if @emit_unmatched_lines
             emit_unmatched(data, sock)
           end
-          log.warn "invalid syslog priority", data: data
+          log.on_warn { log.warn "invalid syslog priority", data: loggable_message(data) }
           return
         end
         facility = FACILITY_MAP[pri >> 3]
@@ -350,8 +350,28 @@ module Fluent::Plugin
       if @emit_unmatched_lines
         emit_unmatched(data, sock)
       end
-      log.error "invalid input", data: data, error: e
+      log.on_error { log.error "invalid input", data: loggable_message(data), error: loggable_error(e) }
       log.error_backtrace
+    end
+
+    # A received syslog message is binary (ASCII-8BIT) on every transport, and
+    # fluentd's own log events can go to outputs that make JSON, so bytes that
+    # are not valid UTF-8 must not stay in a log event field as they are.
+    def loggable_message(msg)
+      return msg if msg.ascii_only?
+
+      utf8_msg = msg.dup.force_encoding(Encoding::UTF_8)
+      utf8_msg.valid_encoding? ? utf8_msg : msg.dump
+    end
+
+    # The parser error message can have the received data in it, and Log#event
+    # puts Exception#inspect into the log event as it is.
+    def loggable_error(e)
+      return e if e.message.ascii_only?
+
+      utf8_message = e.message.dup.force_encoding(Encoding::UTF_8)
+      # Exception#exception raises FrozenError on a frozen exception.
+      e.dup.exception(utf8_message.valid_encoding? ? utf8_message : e.message.dump)
     end
 
     def emit(tag, time, record)
