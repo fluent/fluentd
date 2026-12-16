@@ -310,7 +310,7 @@ module Fluent::Plugin
           if @emit_unmatched_lines
             emit_unmatched(data, sock)
           end
-          log.warn "invalid syslog message: #{data.dump}"
+          log.on_warn { log.warn "invalid syslog message: #{data.dump}" }
           return
         end
         pri = m[1].to_i

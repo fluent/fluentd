@@ -664,6 +664,34 @@ EOS
       assert_include(records.first['error'], 'café')
       assert_nothing_raised { JSON.generate(records.first) }
     end
+
+    # message_handler runs the PRI regexp only when the parser has no priority
+    # support, so 'with_priority false' in regexp_parse is what reaches it.
+    test 'escape an invalid syslog message' do
+      d = create_driver(([ipv4_config, '@log_level warn'] + regexp_parse).join("\n"))
+      d.run(expect_emits: 1, timeout: 10) do
+        u = UDPSocket.new
+        u.connect('127.0.0.1', @port)
+        u.send("a\x01b".b, 0)
+        u.send(regexp_ok, 0)
+      end
+
+      assert_equal(1, d.logs.count { |log| log.include?('invalid syslog message: "a\x01b"') })
+    end
+
+    test 'do not escape an invalid syslog message when the warn level is disabled' do
+      d = create_driver(([ipv4_config, '@log_level error'] + regexp_parse).join("\n"))
+      warned = []
+      stub(d.instance.log).warn { |*args| warned << args.first }
+      d.run(expect_emits: 1, timeout: 10) do
+        u = UDPSocket.new
+        u.connect('127.0.0.1', @port)
+        u.send("a\x01b".b, 0)
+        u.send(regexp_ok, 0)
+      end
+
+      assert_equal([], warned)
+    end
   end
 
   def test_send_keepalive_packet_is_disabled_by_default
