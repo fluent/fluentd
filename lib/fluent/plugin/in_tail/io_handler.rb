@@ -229,6 +229,7 @@ module Fluent::Plugin
           @notify_pending = false
           @pending_position = nil
           @pending_read_more = false
+          @final_shutdown_read_started = false
           @last_read_position = nil
           @read_inode = nil
           @read_end = 0
@@ -307,7 +308,7 @@ module Fluent::Plugin
         end
 
         def final_shutdown_read_timed_out?
-          final_shutdown_read? && should_shutdown_now?
+          final_shutdown_read? && @final_shutdown_read_started && should_shutdown_now?
         end
 
         def pending?
@@ -381,6 +382,8 @@ module Fluent::Plugin
             @metrics.throttled.inc
             return
           end
+
+          @final_shutdown_read_started = true if final_shutdown_read?
 
           with_io do |io|
             iobuf = ''.force_encoding(@encoding)
@@ -483,7 +486,7 @@ module Fluent::Plugin
         end
 
         def path_points_to_another_file?
-          Fluent::FileWrapper.stat(@path).ino != @read_inode
+          Fluent::FileWrapper.stat(@path).ino != (@read_inode || @watcher.pe.read_inode)
         rescue Errno::ENOENT
           true
         rescue
