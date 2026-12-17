@@ -52,6 +52,7 @@ module Fluent::Plugin
 
       def initialize_dir_watchers
         @refused_symlinks = {}
+        @unchecked_paths = {}
         @dir_watchers = {}
         @dir_watcher_offset = 0
         @dir_watcher_start_dir = nil
@@ -205,15 +206,24 @@ module Fluent::Plugin
 
       def reject_symlinks(paths, depths)
         refused = {}
+        removed = {}
+        unchecked = {}
         # A path comes once for each path of the configuration which finds it.
         paths.uniq.each { |path|
-          linked = begin
-                     symlink_below?(path, depths.fetch(path))
-                   rescue SystemCallError
-                     # The path may be removed after the glob. A missing path is not watched.
-                     false
-                   end
-          next unless linked
+          # A path which can't be checked can become a link after this check, so
+          # it is left out until a later refresh can check it.
+          begin
+            next unless symlink_below?(path, depths.fetch(path))
+          rescue Errno::ENOENT, Errno::ENOTDIR
+            removed[path] = true
+            next
+          rescue SystemCallError => e
+            unless @unchecked_paths.key?(path)
+              log.warn "#{path} can't be checked for a symbolic link. It is excluded because follow_symlinks is false.", error: e.to_s
+            end
+            unchecked[path] = true
+            next
+          end
 
           unless @refused_symlinks.key?(path)
             log.warn "#{path} is a symbolic link, or is in a directory which is a symbolic link. It is excluded because follow_symlinks is false."
@@ -221,9 +231,10 @@ module Fluent::Plugin
           refused[path] = true
         }
         @refused_symlinks = refused
+        @unchecked_paths = unchecked
         # Keep the order, because with follow_inodes #expand_paths takes the
         # last path for an inode.
-        paths.reject { |path| refused.key?(path) }
+        paths.reject { |path| refused.key?(path) || removed.key?(path) || unchecked.key?(path) }
       end
 
       def expand_paths

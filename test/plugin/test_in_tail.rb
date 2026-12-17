@@ -3381,6 +3381,35 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal 2, refused_logs(d).size
     end
 
+    test "leaves out a path which can't be checked, because it can become a link after the check" do
+      File.binwrite("#{@watched}/app.log", "app\n")
+      d = create_driver(tail_config("#{@watched}/*.log", "follow_symlinks" => "false"), false)
+      plugin = d.instance
+      check = plugin.method(:symlink_below?)
+      # The file is removed just before the check, and a link takes its place just after it.
+      flexstub(plugin).should_receive(:symlink_below?).and_return { |path, depth|
+        File.unlink(path)
+        begin
+          check.call(path, depth)
+        ensure
+          symlink("#{@other_dir}/other.log", path)
+        end
+      }
+
+      assert_equal [], plugin.expand_paths.values.map(&:path)
+      # A removed path is not worth a warning.
+      assert_equal 0, d.logs.grep(/can't be checked for a symbolic link/).size
+    end
+
+    test "warns once about a path which can't be checked for another reason than its removal" do
+      File.binwrite("#{@watched}/app.log", "app\n")
+      d = create_driver(tail_config("#{@watched}/*.log", "follow_symlinks" => "false"), false)
+      flexstub(d.instance).should_receive(:symlink_below?).and_raise(Errno::EACCES)
+
+      2.times { assert_equal [], d.instance.expand_paths.values.map(&:path) }
+      assert_equal 1, d.logs.grep(/can't be checked for a symbolic link/).size
+    end
+
     test "counts the directories of a path with an empty component in the same way" do
       File.binwrite("#{@watched}/app.log", "app\n")
       symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
