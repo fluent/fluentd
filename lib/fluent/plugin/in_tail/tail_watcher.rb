@@ -178,7 +178,7 @@ module Fluent::Plugin
 
         should_notify = @io_handler.complete_async(success)
         if @detached
-          read_more if resume && (should_notify || success)
+          read_more if resume && (should_notify || success) && !@io_handler.final_shutdown_read_timed_out?
           close_if_ready
         else
           on_notify if resume && should_notify

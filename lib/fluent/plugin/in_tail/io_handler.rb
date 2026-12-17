@@ -295,7 +295,7 @@ module Fluent::Plugin
             begin
               return @io.stat.size > @io.pos
             rescue
-              return true
+              return !@eof
             end
           end
 
@@ -304,6 +304,10 @@ module Fluent::Plugin
 
         def priority_active?
           work_left?
+        end
+
+        def final_shutdown_read_timed_out?
+          final_shutdown_read? && should_shutdown_now?
         end
 
         def pending?
@@ -475,6 +479,14 @@ module Fluent::Plugin
 
           @io.stat.size <= @io.pos
         rescue
+          true
+        end
+
+        def path_points_to_another_file?
+          Fluent::FileWrapper.stat(@path).ino != @read_inode
+        rescue Errno::ENOENT
+          true
+        rescue
           false
         end
 
@@ -497,7 +509,7 @@ module Fluent::Plugin
         end
 
         def with_io
-          if @read_error && @watcher.rotate_wait?
+          if @read_error && @watcher.rotate_wait? && path_points_to_another_file?
             yield nil
             return
           end
