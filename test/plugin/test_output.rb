@@ -944,6 +944,27 @@ class OutputTest < Test::Unit::TestCase
       assert_equal [timekey2, timekey2], [own_timekey, other_timekey]
     end
 
+    test '#calculate_timekey returns the cached timekey of its own time when another thread replaces the cache' do
+      i = create_output(:buffered)
+      i.configure(config_element('ROOT', '', {}, [config_element('buffer', 'time', {'timekey' => 3600, 'timekey_zone' => '-0700'})]))
+      time1 = event_time('2016-04-12 15:31:23 -0700')
+      time2 = event_time('2016-04-12 16:31:23 -0700')
+      timekey1 = event_time('2016-04-12 15:00:00 -0700').to_i
+      timekey2 = event_time('2016-04-12 16:00:00 -0700').to_i
+
+      i.calculate_timekey(time1)
+      other_timekey = nil
+      # Another thread can run here, after the cached time is read and before the cached timekey is read.
+      trace = TracePoint.new(:c_return) do |tp|
+        if tp.defined_class == Fluent::Plugin::TimekeyCache && tp.method_id == :time_int
+          other_timekey = i.calculate_timekey(time2)
+        end
+      end
+      own_timekey = trace.enable { i.calculate_timekey(time1) }
+
+      assert_equal [timekey1, timekey2], [own_timekey, other_timekey]
+    end
+
     test '#emit calls #process via #emit_sync for non-buffered output' do
       i = create_output(:sync)
       process_called = false
