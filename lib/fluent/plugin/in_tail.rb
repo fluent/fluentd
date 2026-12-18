@@ -457,6 +457,9 @@ module Fluent::Plugin
       end
 
       @tails[path] = tw
+      if @follow_symlinks && File.symlink?(path)
+        log.info "#{path} is a symbolic link. It is tailed because follow_symlinks is true."
+      end
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
       tw.on_notify
     end

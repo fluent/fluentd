@@ -3047,6 +3047,21 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal [], refused_logs(d)
     end
 
+    data(
+      "default" => {},
+      "true" => { "follow_symlinks" => "true" },
+    )
+    test "logs a link which a new watcher tails" do |params|
+      File.binwrite("#{@watched}/app.log", "app\n")
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+
+      d = create_driver(tail_config("#{@watched}/*.log", params.merge("read_from_head" => "true")), false)
+      d.run(expect_records: 3, timeout: 10)
+      logs = d.logs.grep(/It is tailed because follow_symlinks is true/)
+      assert_equal 1, logs.size
+      assert_match(%r{/watched/link\.log is a symbolic link}, logs.first)
+    end
+
     test "excludes a link at a file which a wildcard matches" do
       File.write("#{@watched}/app.log", "app\n")
       symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
