@@ -4720,11 +4720,6 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal 1, refused_logs(d).size
     end
 
-    # The number of the leading directories of +dir+, which a watcher of a file in it takes.
-    def depth_of(plugin, dir = @watched)
-      plugin.normalized_path_parts(dir)[1].size
-    end
-
     def rotated_count(d)
       d.instance.instance_variable_get(:@metrics).rotated.get
     end
@@ -4924,16 +4919,137 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal ["a 1", "b 1"], d.events.map { |event| event[2]["message"] }
     end
 
+    def run_in_removed_directory(path, remove_at_start: false)
+      omit "The current directory can't be removed on Windows" if Fluent.windows?
+
+      gone = File.expand_path("#{@tmp_dir}/gone")
+      FileUtils.mkdir_p(gone)
+      Dir.chdir(gone) do
+        d = create_driver(tail_config(path, "follow_symlinks" => "false", "read_from_head" => "true", "refresh_interval" => "1h"), false)
+        Dir.rmdir(gone) if remove_at_start
+        d.run(timeout: 15) do
+          waiting(10) { sleep 0.1 until d.events.size >= 1 }
+          Dir.rmdir(gone) unless remove_at_start
+          yield d
+        end
+        d
+      end
+    end
+
+    data("removed before the start" => true, "removed after the start" => false)
+    test "reads a file of a relative path after the current directory is removed" do |remove_at_start|
+      watched = File.expand_path(@watched)
+      File.binwrite("#{watched}/app.log", "app 1\n")
+      d = run_in_removed_directory("../watched/*.log", remove_at_start: remove_at_start) do |driver|
+        File.rename("#{watched}/app.log", "#{watched}/app.log.1")
+        File.binwrite("#{watched}/app.log", "app 2\n")
+        waiting(10) { sleep 0.1 until driver.events.size >= 2 }
+      end
+      assert_equal ["app 1", "app 2"], d.events.map { |event| event[2]["message"] }
+    end
+
+    test "does not read a file in a directory which becomes a link after the current directory is removed" do
+      watched = File.expand_path(@watched)
+      other_dir = File.expand_path(@other_dir)
+      FileUtils.mkdir_p("#{watched}/app")
+      File.binwrite("#{watched}/app/other.log", "app 1\n")
+      d = run_in_removed_directory("../watched/*/*.log") do |driver|
+        File.rename("#{watched}/app", "#{watched}.old")
+        symlink(other_dir, "#{watched}/app")
+        waiting(10) { sleep 0.1 until rotated_count(driver) >= 1 }
+        sleep 2
+      end
+      assert_equal ["app 1"], d.events.map { |event| event[2]["message"] }
+      assert_equal 1, refused_logs(d).size
+    end
+
+    test "does not read a file in a directory which becomes a link after the current directory is moved" do
+      omit "The current directory can't be moved on Windows" if Fluent.windows?
+
+      tmp_dir = File.expand_path(@tmp_dir)
+      other_dir = File.expand_path(@other_dir)
+      FileUtils.mkdir_p("#{tmp_dir}/deep/cwd/app")
+      File.binwrite("#{tmp_dir}/deep/cwd/app/other.log", "app 1\n")
+      Dir.chdir("#{tmp_dir}/deep/cwd") do
+        d = run_and_replace("*/*.log") do
+          File.rename("#{tmp_dir}/deep/cwd", "#{tmp_dir}/cwd")
+          File.rename("app", "#{tmp_dir}/app.old")
+          symlink(other_dir, "app")
+        end
+        assert_equal ["app 1"], d.events.map { |event| event[2]["message"] }
+      end
+    end
+
+    test "follows the latest listing when other paths of the configuration find the file" do
+      omit "A directory with an open file can't be renamed on Windows" if Fluent.windows?
+
+      FileUtils.mkdir_p("#{@watched}/app")
+      File.binwrite("#{@watched}/app/other.log", "app 1\n")
+      params = { "follow_symlinks" => "false", "read_from_head" => "true", "refresh_interval" => "1h" }
+      d = create_driver(tail_config("#{@watched}/**/*.log,#{@watched}/app/*.log", params), false)
+      d.run(timeout: 15) do
+        waiting(10) { sleep 0.1 until d.events.size >= 1 }
+        File.rename("#{@watched}/app", "#{@tmp_dir}/app.old")
+        # ** does not go into a link, so only the second path finds the file now, and it follows the link.
+        symlink(@other_dir, "#{@watched}/app")
+        waiting(10) { sleep 0.1 until rotated_count(d) >= 1 }
+        d.instance.refresh_watchers
+        waiting(5) { sleep 0.1 until d.events.size >= 3 }
+      end
+      assert_equal ["app 1", "other 1", "other 2"], d.events.map { |event| event[2]["message"] }
+    end
+
+    data("follow_inodes true" => "true", "follow_inodes false" => "false")
+    test "reads a rotated file in a directory which is written in path and is a link, after a refresh did not list it" do |follow_inodes|
+      symlink(@watched, "#{@tmp_dir}/alias")
+      File.binwrite("#{@watched}/app.log", "app 1\n")
+      params = { "follow_symlinks" => "false", "follow_inodes" => follow_inodes,
+                 "pos_file" => "#{@tmp_dir}/tail.pos", "read_from_head" => "true",
+                 "refresh_interval" => "1h", "rotate_wait" => "30s", "enable_stat_watcher" => "false" }
+      d = create_driver(tail_config("#{@tmp_dir}/alias/*.log", params), false)
+      d.run(timeout: 15) do
+        tw = d.instance.instance_variable_get(:@tails).fetch("#{@tmp_dir}/alias/app.log")
+        # Drive the notification after the new file exists, before rotate_wait expires.
+        tw.watchers.each { |watcher| d.instance.event_loop_detach(watcher) }
+        assert_equal ["app 1"], d.events.map { |event| event[2]["message"] }
+        File.rename("#{@watched}/app.log", "#{@watched}/app.log.1")
+        d.instance.refresh_watchers
+        File.binwrite("#{@watched}/app.log", "app 2\n")
+        tw.on_notify
+      end
+      assert_equal ["app 1", "app 2"], d.events.map { |event| event[2]["message"] }
+      assert_equal [], d.logs.grep(/symbolic link/)
+    end
+
+    test "does not follow a link when the current directory is removed during a listing" do
+      omit "Windows does not remove the current directory" if Fluent.windows?
+
+      cwd = File.expand_path("#{@tmp_dir}/cwd")
+      FileUtils.mkdir_p([cwd, "#{@watched}/app"])
+      File.binwrite("#{@watched}/app/app.log", "app 1\n")
+      File.binwrite("#{@other_dir}/app.log", "other 1\n")
+      other_dir = File.expand_path(@other_dir)
+      plugin = nil
+      Dir.chdir(cwd) do
+        plugin = create_driver(tail_config("../watched/*/*.log", "follow_symlinks" => "false"), false).instance
+        flexstub(plugin).should_receive(:leading_dir_depth).pass_thru { |depth| FileUtils.rm_rf(cwd); depth }
+        assert_equal ["../watched/app/app.log"], plugin.expand_paths.keys
+        FileUtils.rm_r("../watched/app")
+        File.symlink(other_dir, "../watched/app")
+        assert_raise(Fluent::Plugin::TailInput::SymlinkRefusedError) { plugin.open_without_symlinks("../watched/app/app.log") }
+      end
+    end
+
     test "warns again when a path becomes a link again" do
       File.binwrite("#{@watched}/app.log", "app\n")
       d = create_driver(tail_config("#{@watched}/*.log", "follow_symlinks" => "false"), false)
       2.times do
         File.unlink("#{@watched}/app.log")
         symlink("#{@other_dir}/other.log", "#{@watched}/app.log")
-        assert_nil d.instance.stat_without_symlinks("#{@watched}/app.log", depth_of(d.instance))
+        assert_nil d.instance.stat_without_symlinks("#{@watched}/app.log")
         File.unlink("#{@watched}/app.log")
         File.binwrite("#{@watched}/app.log", "app\n")
-        assert_not_nil d.instance.stat_without_symlinks("#{@watched}/app.log", depth_of(d.instance))
+        assert_not_nil d.instance.stat_without_symlinks("#{@watched}/app.log")
       end
       assert_equal 2, refused_logs(d).size
     end
@@ -4945,7 +5061,7 @@ class TailInputTest < Test::Unit::TestCase
         2.times do
           File.unlink("#{@watched}/app.log")
           symlink("#{@other_dir}/other.log", "#{@watched}/app.log")
-          assert_nil d.instance.stat_without_symlinks("#{@watched}/app.log", depth_of(d.instance))
+          assert_nil d.instance.stat_without_symlinks("#{@watched}/app.log")
           File.unlink("#{@watched}/app.log")
           File.binwrite("#{@watched}/app.log", "app\n")
           d.instance.refresh_watchers
@@ -4955,8 +5071,9 @@ class TailInputTest < Test::Unit::TestCase
     end
 
     sub_test_case "open_without_symlinks" do
+      # The listing decides where a link is followed.
       def plugin(path = "#{@watched}/*/*.log")
-        create_driver(tail_config(path, "follow_symlinks" => "false"), false).instance
+        create_driver(tail_config(path, "follow_symlinks" => "false"), false).instance.tap(&:expand_paths)
       end
 
       def refused_error
@@ -4967,7 +5084,7 @@ class TailInputTest < Test::Unit::TestCase
         FileUtils.mkdir_p("#{@watched}/app")
         File.binwrite("#{@watched}/app/app.log", "app 1\n")
 
-        io = plugin.open_without_symlinks("#{@watched}/app/app.log", depth_of(plugin))
+        io = plugin.open_without_symlinks("#{@watched}/app/app.log")
         assert_equal "app 1\n", io.read
       ensure
         io&.close
@@ -4981,7 +5098,7 @@ class TailInputTest < Test::Unit::TestCase
         plugin = self.plugin
         flexstub(plugin).should_receive(:path_of_opened_file).and_return("#{File.realpath("#{@watched}/app")}/app.log.1")
 
-        io = plugin.open_without_symlinks("#{@watched}/app/app.log", depth_of(plugin))
+        io = plugin.open_without_symlinks("#{@watched}/app/app.log")
         assert_equal "app 1\n", io.read
       ensure
         io&.close
@@ -4991,15 +5108,15 @@ class TailInputTest < Test::Unit::TestCase
         FileUtils.mkdir_p("#{@watched}/app")
         symlink("#{@other_dir}/other.log", "#{@watched}/app/link.log")
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/link.log", depth_of(plugin)) }
+        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/link.log") }
       end
 
       test "does not open a file in a directory link below the leading directories" do
         symlink(@other_dir, "#{@watched}/linkdir")
         symlink(@watched, "#{@tmp_dir}/alias")
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/linkdir/other.log", depth_of(plugin)) }
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@tmp_dir}/alias/linkdir/other.log", depth_of(plugin)) }
+        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/linkdir/other.log") }
+        assert_raise(refused_error) { plugin("#{@tmp_dir}/alias/*/*.log").open_without_symlinks("#{@tmp_dir}/alias/linkdir/other.log") }
       end
 
       test "does not open a link at the file when the link is made after the check" do
@@ -5011,7 +5128,7 @@ class TailInputTest < Test::Unit::TestCase
         flexstub(plugin).should_receive(:symlink_in_descendant_path?).and_return(false)
         flexstub(plugin).should_receive(:opened_without_symlinks?).and_return(true)
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/link.log", depth_of(plugin)) }
+        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/link.log") }
       end
 
       test "does not open a file in a directory link when the link is made after the check" do
@@ -5021,7 +5138,7 @@ class TailInputTest < Test::Unit::TestCase
         flexstub(plugin).should_receive(:same_file?).and_return(true)
         omit "Only Linux tells the path of an opened file" unless Fluent.linux?
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/linkdir/other.log", depth_of(plugin)) }
+        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/linkdir/other.log") }
       end
 
       data(
@@ -5036,7 +5153,7 @@ class TailInputTest < Test::Unit::TestCase
         flexstub(plugin).should_receive(:symlink_in_descendant_path?).and_return(*linked)
         flexstub(plugin).should_receive(:same_file?).and_return(same)
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/app.log", depth_of(plugin)) }
+        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/app.log") }
       end
 
       test "closes the opened file when the check refuses it" do
@@ -5046,7 +5163,7 @@ class TailInputTest < Test::Unit::TestCase
         opened = nil
         flexstub(plugin).should_receive(:opened_without_symlinks?).and_return { |io, *| opened = io; false }
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/app.log", depth_of(plugin)) }
+        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/app.log") }
         assert_true opened.closed?
       end
 
@@ -5056,7 +5173,7 @@ class TailInputTest < Test::Unit::TestCase
         plugin = self.plugin
         flexstub(File).should_receive(:lstat).and_raise(Errno::EACCES)
 
-        assert_raise(Errno::EACCES) { plugin.open_without_symlinks("#{@watched}/app/app.log", depth_of(plugin)) }
+        assert_raise(Errno::EACCES) { plugin.open_without_symlinks("#{@watched}/app/app.log") }
       end
 
       test "opens a file in a directory which is written in path and is a link" do
@@ -5064,7 +5181,7 @@ class TailInputTest < Test::Unit::TestCase
         symlink(@watched, "#{@tmp_dir}/alias")
 
         plugin = plugin("#{@tmp_dir}/alias/*.log")
-        io = plugin.open_without_symlinks("#{@tmp_dir}/alias/app.log", depth_of(plugin, "#{@tmp_dir}/alias"))
+        io = plugin.open_without_symlinks("#{@tmp_dir}/alias/app.log")
         assert_equal "app 1\n", io.read
       ensure
         io&.close
@@ -5074,7 +5191,7 @@ class TailInputTest < Test::Unit::TestCase
     test "logs once that a file is not opened" do
       symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
       plugin = create_driver(tail_config("#{@watched}/*.log", "follow_symlinks" => "false"), false).instance
-      handler = plugin.__send__(:io_handler, flexmock("watcher", link_check_depth: depth_of(plugin)), "#{@watched}/link.log")
+      handler = plugin.__send__(:io_handler, flexmock("watcher"), "#{@watched}/link.log")
 
       3.times { assert_nil handler.__send__(:open) }
       assert_equal 1, plugin.log.out.logs.grep(/is not opened because/).size

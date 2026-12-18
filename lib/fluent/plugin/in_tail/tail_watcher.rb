@@ -65,8 +65,6 @@ module Fluent::Plugin
       attr_reader :watchers
       attr_accessor :group_watcher
       attr_writer :stat_file
-      # With follow_symlinks false, the number of the leading directories of the path where a link is followed.
-      attr_accessor :link_check_depth
 
       def read_bytes_limit_state
         @read_bytes_limit_state ||= IOHandler::ReadBytesLimitState.new

@@ -53,7 +53,7 @@ module Fluent::Plugin
       def initialize_dir_watchers
         @refused_symlinks = {}
         @unchecked_paths = {}
-        @link_check_depths = {}
+        @link_check_sizes = {}
         @dir_watchers = {}
         @dir_watcher_offset = 0
         @dir_watcher_start_dir = nil
@@ -95,6 +95,8 @@ module Fluent::Plugin
         # or a relative path, so a file is counted by its components.
         depths = {}
         keys = {}
+        # Use one current directory for the whole listing, because it can change.
+        cwd = current_dir unless @follow_symlinks
         @paths.each { |configured|
           path = if @path_timezone
                    @path_formatters[configured].call(date)
@@ -134,11 +136,11 @@ module Fluent::Plugin
             found = [path]
           end
           unless @follow_symlinks
-            depth = leading_dir_depth(configured, path, glob)
+            depth = leading_dir_depth(configured, path, glob, cwd)
             # Count also a file which limit_recently_modified leaves out now, so
             # that its mtime does not change the decision of another path.
             (glob && @paths.size > 1 ? matched : found).each { |file|
-              key = keys[file] ||= normalized_path_parts(file)
+              key = keys[file] ||= normalized_path_parts(file, cwd)
               # Braces can make a path from the root out of a pattern which does
               # not start there. The current directory is not one of its directories.
               file_depth = rooted_path?(file) && !rooted_path?(configured) ? 0 : depth
@@ -158,9 +160,26 @@ module Fluent::Plugin
         paths -= excluded
         return paths if @follow_symlinks
 
-        # The watchers of these paths take their depths from here.
-        @link_check_depths = keys.transform_values { |key| depths[key] }
-        reject_symlinks(paths, @link_check_depths)
+        # Count the components to check from the end of the path, because the
+        # current directory of a relative path can be moved or removed.
+        sizes = paths.to_h { |path| [path, keys[path][1].size - depths[keys[path]]] }
+        # The watchers look up their paths here, so keep the ones which this listing does not have.
+        watched = @tails.keys + @tails_rotate_wait.keys.map(&:path)
+        @link_check_sizes = @link_check_sizes.slice(*watched).merge(sizes)
+        reject_symlinks(paths)
+      end
+
+      # Dir.pwd fails after the current directory is removed, but a relative
+      # path like `../logs' still works from it.
+      def current_dir
+        Dir.pwd.b
+      rescue SystemCallError
+        nil
+      end
+
+      # The number of the components at the end of the path where a link is not followed.
+      def link_check_size(path)
+        @link_check_sizes.fetch(path) { normalized_path_parts(path)[1].size }
       end
 
       def warn_refused_link(path)
@@ -171,8 +190,8 @@ module Fluent::Plugin
 
       # A path which became a link is taken as removed, so that its watcher does
       # not take the inode of the file which the link points to.
-      def stat_without_symlinks(path, depth)
-        if symlink_in_descendant_path?(path, depth)
+      def stat_without_symlinks(path)
+        if symlink_in_descendant_path?(path, link_check_size(path))
           # A refresh may not list the path again, for example with `**'.
           warn_refused_link(path)
           @refused_symlinks[path] = true
@@ -187,8 +206,9 @@ module Fluent::Plugin
       # A path can become a link after it was found, so it is checked here
       # again. A component can also change between this check and the open, so
       # the opened file is checked too.
-      def open_without_symlinks(path, depth)
-        raise SymlinkRefusedError, path if symlink_in_descendant_path?(path, depth)
+      def open_without_symlinks(path)
+        size = link_check_size(path)
+        raise SymlinkRefusedError, path if symlink_in_descendant_path?(path, size)
 
         io = if defined?(File::NOFOLLOW) && !Fluent.windows?
                begin
@@ -201,7 +221,7 @@ module Fluent::Plugin
              end
         verified = false
         begin
-          raise SymlinkRefusedError, path unless opened_without_symlinks?(io, path, depth)
+          raise SymlinkRefusedError, path unless opened_without_symlinks?(io, path, size)
           verified = true
           io
         ensure
@@ -209,20 +229,29 @@ module Fluent::Plugin
         end
       end
 
-      def opened_without_symlinks?(io, path, depth)
+      def opened_without_symlinks?(io, path, size)
         opened_path = path_of_opened_file(io)
-        if opened_path
+        root, components = normalized_path_parts(path)
+        depth = [components.size - size, 0].max
+        leading_dir = real_leading_dir(root, components.first(depth)) if opened_path
+        if leading_dir
           # The system gives the path of the file without links. So it must be
           # the path with only its leading directories resolved.
-          root, components = normalized_path_parts(path)
-          expected = File.expand_path(File.join(File.realpath(File.join(root, *components.first(depth))), *components.drop(depth)))
+          expected = File.expand_path(File.join(leading_dir, *components.drop(depth)))
           # O_NOFOLLOW has checked the file itself, and the file may be renamed
           # by a rotation after the open. So compare only the directories.
           File.dirname(opened_path).b == File.dirname(expected).b
         else
           # This is not complete: a directory can be a link only at the time of the open.
-          !symlink_in_descendant_path?(path, depth) && same_file?(io, path)
+          !symlink_in_descendant_path?(path, size) && same_file?(io, path)
         end
+      end
+
+      def real_leading_dir(root, components)
+        File.realpath(File.join(root, *components))
+      rescue Errno::ENOENT
+        # File.realpath needs the current directory, which may be removed.
+        nil
       end
 
       # FreeBSD gives EMLINK and NetBSD gives EFTYPE for a link with O_NOFOLLOW.
@@ -832,9 +861,9 @@ module Fluent::Plugin
       # The number of the leading directories of a path of the configuration:
       # the ones before its first wildcard and its first time format. A link
       # is followed there.
-      def leading_dir_depth(configured, expanded, glob)
-        written = normalized_path_parts(File.dirname(configured))[1]
-        current = normalized_path_parts(File.dirname(expanded))[1]
+      def leading_dir_depth(configured, expanded, glob, cwd)
+        written = normalized_path_parts(File.dirname(configured), cwd)[1]
+        current = normalized_path_parts(File.dirname(expanded), cwd)[1]
         current.each_index.find { |index|
           written[index] != current[index] || (glob && WILDCARD_CHARS.match?(current[index]))
         } || current.size
@@ -843,33 +872,34 @@ module Fluent::Plugin
       # The root directory and the components of a path, like #dir_path_parts,
       # without `.' and empty components, so that `*.log', `./*.log' and
       # `dir//*.log' are counted in the same way as the paths which they find.
-      def normalized_path_parts(path)
+      def normalized_path_parts(path, cwd = current_dir)
         if Fluent.windows?
           root, components = dir_path_parts(path.valid_encoding? ? path : path.b)
         else
           # The supervisor starts a worker with -Eascii-8bit, so a configured path
           # and Dir.pwd can have different encodings. Use the bytes.
           path = path.b
-          root, components = begin
-                               dir_path_parts(path.start_with?("/") ? path : File.join(Dir.pwd.b, path))
-                             rescue SystemCallError
-                               # Dir.pwd fails after the current directory is removed,
-                               # but a relative path like `../logs' still works from it.
+          root, components = if path.start_with?("/")
+                               dir_path_parts(path)
+                             elsif cwd
+                               dir_path_parts(File.join(cwd, path))
+                             else
                                [".", path_components(path)]
                              end
         end
         [root, components.reject { |component| component == '.' || component.empty? }]
       end
 
-      def symlink_in_descendant_path?(path, depth)
+      def symlink_in_descendant_path?(path, size)
         current, components = normalized_path_parts(path)
+        depth = components.size - size
         components.each_with_index.any? { |component, index|
           current = File.join(current, component)
           index >= depth && File.lstat(current).symlink?
         }
       end
 
-      def reject_symlinks(paths, depths)
+      def reject_symlinks(paths)
         refused = {}
         removed = {}
         unchecked = {}
@@ -878,7 +908,7 @@ module Fluent::Plugin
           # A path which can't be checked can become a link after this check, so
           # it is left out until a later refresh can check it.
           begin
-            next unless symlink_in_descendant_path?(path, depths.fetch(path))
+            next unless symlink_in_descendant_path?(path, link_check_size(path))
           rescue Errno::ENOENT, Errno::ENOTDIR
             removed[path] = true
             next

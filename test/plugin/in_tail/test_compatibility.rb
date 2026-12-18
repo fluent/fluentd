@@ -615,6 +615,14 @@ class TailInputCompatibilityTest < Test::Unit::TestCase
       end
     end
 
+    def test_setup_watcher_override_with_follow_symlinks_false
+      File.binwrite("#{@tmp_dir}/tail.txt", "test1\n")
+      conf = SINGLE_LINE_CONFIG + config_element("", "", { "follow_symlinks" => "false" })
+      d = create_subclass_driver(conf, :LegacyFlusherSetupWatcherOverride)
+      d.run(expect_records: 1, timeout: 5)
+      assert_equal([{ 'message' => 'test1' }], d.events.map { |e| e[2] })
+    end
+
     # A custom watcher using the deprecated LineBufferTimerFlusher still works.
     def test_setup_watcher_override_with_the_deprecated_line_buffer_timer_flusher
       File.binwrite("#{@tmp_dir}/tail.txt", "s test1\nf test2\ns test3\n")
