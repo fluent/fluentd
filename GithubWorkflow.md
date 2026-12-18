@@ -25,13 +25,13 @@ $ git clone https://github.com/$your_github_account/fluentd.git
 Keep your fork in sync with the main repo, add an `upstream` remote:
 ```sh
 $ cd fluentd
-$ git remote add upstream https://github.com/fluentd/fluentd.git
+$ git remote add upstream https://github.com/fluent/fluentd.git
 $ git remote -v
 
 origin  https://github.com/$your_github_account/fluentd.git (fetch)
 origin  https://github.com/$your_github_account/fluentd.git (push)
-upstream        https://github.com/fluentd/fluentd.git (fetch)
-upstream        https://github.com/fluentd/fluentd.git (push)
+upstream        https://github.com/fluent/fluentd.git (fetch)
+upstream        https://github.com/fluent/fluentd.git (push)
 ```
 
 Sync your local `master` branch:
