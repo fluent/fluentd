@@ -2626,6 +2626,20 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal(ex_paths - [ex_paths.last], plugin.expand_paths.values.sort_by { |path_ino| path_ino.path })
     end
 
+    test "excludes a directory which a wildcard matches, with a debug log" do
+      FileUtils.mkdir_p("#{@tmp_dir}/dir.log")
+      File.binwrite("#{@tmp_dir}/app.log", "app\n")
+      config = config_element("", "", {
+                                "tag" => "tail",
+                                "path" => "#{@tmp_dir}/*.log",
+                                "format" => "none",
+                                "@log_level" => "debug",
+                              })
+      d = create_driver(config, false)
+      assert_equal ["#{@tmp_dir}/app.log"], d.instance.expand_paths.values.map(&:path)
+      assert_not_empty d.logs.grep(%r{/dir\.log is a directory\. It is excluded\.})
+    end
+
     sub_test_case "expand_paths with glob" do |data|
       sub_test_case "extended_glob" do
         data("curly braces"          => [true, "always", "test/plugin/data/log_numeric/{0,1}*.log"],

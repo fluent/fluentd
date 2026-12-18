@@ -118,6 +118,8 @@ module Fluent::Plugin
                       log.warn "#{p} unreadable. It is excluded and would be examined next time."
                       @ignore_list << p if @ignore_repeated_permission_error
                     end
+                  else
+                    log.debug { "#{p} is a directory. It is excluded." }
                   end
                   false
                 end
