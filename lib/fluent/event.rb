@@ -281,6 +281,15 @@ module Fluent
       super
     end
 
+    def dup
+      unpacked_records = @unpacked_records.map(&:dup) if @unpacked_times
+      es = self.class.new(@compressed_data.dup, nil, @size,
+                          unpacked_times: @unpacked_times, unpacked_records: unpacked_records,
+                          compress: @type, decompression_size_limit: @decompression_size_limit)
+      es.copy_decompressed_data(@decompressed_data) if @decompressed_data
+      es
+    end
+
     def ensure_unpacked!(unpacker: nil)
       ensure_decompressed!
       super
@@ -299,6 +308,12 @@ module Fluent
     def to_compressed_msgpack_stream(time_int: false, packer: nil)
       # time_int is always ignored because @data is always packed binary in this class
       @compressed_data
+    end
+
+    protected
+
+    def copy_decompressed_data(data)
+      @data = @decompressed_data = data.dup
     end
 
     private

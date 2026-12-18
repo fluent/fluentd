@@ -456,6 +456,31 @@ module EventTest
       assert_equal 2, dupped.instance_eval{ @size }
     end
 
+    test 'dup preserves compression type' do
+      compressed = compress(@packed_record, type: :zstd)
+      es = CompressedMessagePackEventStream.new(compressed, nil, 2, compress: :zstd)
+
+      events = []
+      es.dup.each do |time, record|
+        events << [time, record]
+      end
+
+      assert_equal @times, events.map(&:first)
+      assert_equal @records, events.map(&:last)
+    end
+
+    test 'dup after decompression' do
+      @es.each {}
+
+      events = []
+      @es.dup.each do |time, record|
+        events << [time, record]
+      end
+
+      assert_equal @times, events.map(&:first)
+      assert_equal @records, events.map(&:last)
+    end
+
     test 'repeatable?' do
       assert_true @es.repeatable?
     end
