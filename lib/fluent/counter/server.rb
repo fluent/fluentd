@@ -127,7 +127,7 @@ module Fluent
         validator = Fluent::Counter::ArrayValidator.new(:empty, :key)
         valid_params, errors = validator.call(params)
         res = Response.new(errors)
-        keys = valid_params.map { |vp| Store.gen_key(scope, vp) }
+        keys = valid_params.map { |vp| Store.gen_key(scope, vp) }.uniq
 
         do_delete = lambda do |store, key|
           begin
@@ -182,7 +182,7 @@ module Fluent
         validator = Fluent::Counter::ArrayValidator.new(:empty, :key)
         valid_params, errors = validator.call(params)
         res = Response.new(errors)
-        keys = valid_params.map { |vp| Store.gen_key(scope, vp) }
+        keys = valid_params.map { |vp| Store.gen_key(scope, vp) }.uniq
 
         do_reset = lambda do |store, key|
           begin

@@ -248,6 +248,14 @@ class CounterServerTest < ::Test::Unit::TestCase
       assert_nil extract_value_from_counter(@server, @scope, @name)
     end
 
+    test 'delete a value once when the same key is passed twice' do
+      result = Timeout.timeout(5) { @server.send('delete', [@name, @name], @scope, {}) }
+
+      assert_nil result['errors']
+      assert_equal [@name], result['data'].map { |v| v['name'] }
+      assert_nil extract_value_from_counter(@server, @scope, @name)
+    end
+
     data(
       empty: [[], 'One or more `params` are required'],
       empty_key: [[''], '`key` is the invalid format'],
@@ -441,6 +449,15 @@ class CounterServerTest < ::Test::Unit::TestCase
       assert_equal 0, v1['current']
       assert_equal (@now + @travel_sec + first_travel_sec), Fluent::EventTime.new(*v1['last_reset_at'])
       assert_equal (@now + @travel_sec + first_travel_sec), Fluent::EventTime.new(*v1['last_modified_at'])
+    end
+
+    test 'reset a value once when the same key is passed twice' do
+      travel(@travel_sec)
+      result = Timeout.timeout(5) { @server.send('reset', [@name, @name], @scope, {}) }
+
+      assert_nil result['errors']
+      assert_equal [true], result['data'].map { |v| v['success'] }
+      assert_equal 0, extract_value_from_counter(@server, @scope, @name)['current']
     end
 
     data(
