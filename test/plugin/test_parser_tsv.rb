@@ -109,6 +109,20 @@ class TSVParserTest < ::Test::Unit::TestCase
   end
 
   data('array param' => '["a","b"]', 'string param' => 'a,b')
+  def test_parse_binary_line_with_unicode_null_value_pattern(param)
+    d = create_driver(
+      'keys'=>param,
+      'null_value_pattern'=>'^\p{Alpha}+$'
+    )
+    parsed = nil
+    d.instance.parse("caf\xC3\xA9\tcaf\xC3\xA9 1".dup.force_encoding(Encoding::ASCII_8BIT)) do |time, record|
+      parsed = record
+    end
+    assert_nil parsed['a']
+    assert_equal "caf\xC3\xA9 1".dup.force_encoding(Encoding::ASCII_8BIT), parsed['b']
+  end
+
+  data('array param' => '["a","b"]', 'string param' => 'a,b')
   def test_parse_with_null_empty_string(param)
     d = create_driver(
       'keys'=>param,

@@ -220,7 +220,23 @@ module Fluent
       end
 
       def string_like_null(value, null_empty_string = @null_empty_string, null_value_regexp = @null_value_pattern)
-        null_empty_string && value.empty? || null_value_regexp && string_safe_encoding(value){|s| null_value_regexp.match?(s) }
+        null_empty_string && value.empty? || null_value_regexp && string_safe_encoding(value){|s| match_null_value_pattern(null_value_regexp, s) }
+      end
+
+      # in_tcp and in_tail pass lines on as binary strings, so a parsed value can be one.
+      # Any bytes are valid in ASCII-8BIT, so string_safe_encoding leaves such a value alone,
+      # and a UTF-8 pattern, such as one with \p{Alpha}, can't match it when it has non-ASCII
+      # bytes. Retry with a UTF-8 copy when those bytes are valid UTF-8, the same condition
+      # RegexpParser#parse uses. Other incompatible input still raises.
+      def match_null_value_pattern(regexp, value)
+        regexp.match?(value)
+      rescue Encoding::CompatibilityError
+        raise unless value.encoding == Encoding::ASCII_8BIT && regexp.encoding == Encoding::UTF_8
+
+        utf8_value = value.dup.force_encoding(Encoding::UTF_8)
+        raise unless utf8_value.valid_encoding?
+
+        regexp.match?(utf8_value)
       end
 
       TRUTHY_VALUES = ['true', 'yes', '1']

@@ -63,6 +63,20 @@ class ParserTest < ::Test::Unit::TestCase
       assert @i.string_like_null('NULL', false, /null/i)
       assert @i.string_like_null('empty', false, /null|empty/i)
     end
+
+    test 'matches a UTF-8 regexp against a binary string value with valid UTF-8 bytes' do
+      matching = "caf\xC3\xA9".dup.force_encoding(Encoding::ASCII_8BIT)
+      not_matching = "caf\xC3\xA9 1".dup.force_encoding(Encoding::ASCII_8BIT)
+      assert @i.string_like_null(matching, false, /\A\p{Alpha}+\z/)
+      assert ! @i.string_like_null(not_matching, false, /\A\p{Alpha}+\z/)
+    end
+
+    test 'raises for a binary string value with invalid UTF-8 bytes and a UTF-8 regexp' do
+      invalid = "caf\xC3".dup.force_encoding(Encoding::ASCII_8BIT)
+      assert_raise Encoding::CompatibilityError do
+        @i.string_like_null(invalid, false, /\A\p{Alpha}+\z/)
+      end
+    end
   end
 
   sub_test_case '#build_type_converters converters' do
