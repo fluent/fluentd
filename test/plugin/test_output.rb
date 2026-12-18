@@ -901,6 +901,49 @@ class OutputTest < Test::Unit::TestCase
       assert_equal create_metadata(variables: {:key1 => "value1", :"$.nest.key" => 'nested value'}), i9.metadata(tag, time, record)
     end
 
+    data(
+      'tag' => ['tag', {}, ['tag.a', nil, {}], ['tag.b', nil, {}]],
+      'tag and record key' => ['tag,key1', {}, ['tag.a', nil, {'key1' => 'a'}], ['tag.a', nil, {'key1' => 'b'}]],
+      'time' => ['time', {'timekey' => 3600}, ['tag', event_time('2016-04-12 15:31:23 -0700'), {}], ['tag', event_time('2016-04-12 16:31:23 -0700'), {}]],
+    )
+    test '#metadata returns the metadata of its own key when another thread replaces the cache' do |(chunk_keys, conf, own, other)|
+      configured_output = -> {
+        i = create_output(:buffered)
+        i.configure(config_element('ROOT', '', {}, [config_element('buffer', chunk_keys, conf)]))
+        i
+      }
+      expected = [configured_output.call.metadata(*own), configured_output.call.metadata(*other)]
+
+      i = configured_output.call
+      i.metadata(*own)
+      other_metadata = nil
+      # Another thread can run here, after the cache is checked and before it is read.
+      trace = TracePoint.new(:return) { other_metadata = i.metadata(*other) }
+      own_metadata = trace.enable(target: Fluent::Plugin::MetadataCache.instance_method(:cached?)) do
+        i.metadata(*own)
+      end
+
+      assert_equal expected, [own_metadata, other_metadata]
+    end
+
+    test '#calculate_timekey returns the timekey of its own time when another thread replaces the cache' do
+      i = create_output(:buffered)
+      i.configure(config_element('ROOT', '', {}, [config_element('buffer', 'time', {'timekey' => 3600, 'timekey_zone' => '-0700'})]))
+      time1 = event_time('2016-04-12 15:31:23 -0700')
+      time2 = event_time('2016-04-12 16:31:23 -0700')
+      timekey2 = event_time('2016-04-12 16:00:00 -0700').to_i
+
+      i.calculate_timekey(time1)
+      other_timekey = nil
+      # Another thread can run here, while this thread calculates the timekey to cache.
+      trace = TracePoint.new(:call) { other_timekey = i.calculate_timekey(time2) }
+      own_timekey = trace.enable(target: Fluent::Plugin::Output.instance_method(:calculate_timekey_without_cache)) do
+        i.calculate_timekey(time2)
+      end
+
+      assert_equal [timekey2, timekey2], [own_timekey, other_timekey]
+    end
+
     test '#emit calls #process via #emit_sync for non-buffered output' do
       i = create_output(:sync)
       process_called = false
