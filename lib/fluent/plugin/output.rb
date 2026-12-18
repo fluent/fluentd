@@ -977,13 +977,14 @@ module Fluent
         end
 
         timekey = @chunk_key_time ? calculate_timekey(time) : nil
-        @_metadata_cache ||= MetadataCache.new
+        # Read the cache once. Other threads emitting to this output can replace it at any time.
+        cache = @_metadata_cache
 
         # timekey is int from epoch, and `timekey - timekey % 60` is assumed to mach with 0s of each minutes.
         # it's wrong if timezone is configured as one which supports leap second, but it's very rare and
         # we can ignore it (especially in production systems).
         if @chunk_keys.empty?
-          return @_metadata_cache.metadata if @_metadata_cache.cached?(timekey: timekey, tag: tag)
+          return cache.metadata if cache&.cached?(timekey: timekey, tag: tag)
 
           meta = if @chunk_key_time && @chunk_key_tag
                    @buffer.metadata(timekey: timekey, tag: tag)
@@ -995,24 +996,27 @@ module Fluent
                    @buffer.metadata()
                  end
 
-          @_metadata_cache.update(timekey: timekey, tag: tag, metadata: meta)
+          @_metadata_cache = MetadataCache.new(timekey, tag, nil, meta).freeze
           meta
         else
           pairs = Hash[@chunk_key_accessors.map { |k, a| [k, a.call(record)] }]
-          return @_metadata_cache.metadata if @_metadata_cache.cached?(timekey: timekey, tag: tag, variables: pairs)
+          return cache.metadata if cache&.cached?(timekey: timekey, tag: tag, variables: pairs)
 
           meta = @buffer.metadata(timekey: timekey, tag: (@chunk_key_tag ? tag : nil), variables: pairs)
-          @_metadata_cache.update(timekey: timekey, tag: tag, variables: pairs, metadata: meta)
+          @_metadata_cache = MetadataCache.new(timekey, tag, pairs, meta).freeze
           meta
         end
       end
 
       def calculate_timekey(time)
         time_int = time.to_i
-        return @calculate_timekey_last_timekey if @calculate_timekey_last_time_int == time_int
+        # Read the cache once. Other threads emitting to this output can replace it at any time.
+        cache = @calculate_timekey_cache
+        return cache.timekey if cache&.time_int == time_int
 
-        @calculate_timekey_last_time_int = time_int
-        @calculate_timekey_last_timekey = calculate_timekey_without_cache(time, time_int)
+        timekey = calculate_timekey_without_cache(time, time_int)
+        @calculate_timekey_cache = TimekeyCache.new(time_int, timekey).freeze
+        timekey
       end
 
       def calculate_timekey_without_cache(time, time_int = time.to_i)
@@ -1714,26 +1718,14 @@ module Fluent
       end
     end
 
-    class MetadataCache
-      attr_reader :metadata
-
-      def initialize
-        @timekey = nil
-        @tag = nil
-        @variables = nil
-        @metadata = nil
-      end
-
+    # Entries are frozen and replaced, so that a reader never pairs the key of one entry with the metadata of another.
+    # Struct is used instead of Data, because Data.new allocates more objects.
+    MetadataCache = Struct.new(:timekey, :tag, :variables, :metadata) do
       def cached?(timekey:, tag:, variables: nil)
-        @metadata && @timekey == timekey && @tag == tag && @variables == variables
-      end
-
-      def update(timekey:, tag:, variables: nil, metadata:)
-        @timekey = timekey
-        @tag = tag
-        @variables = variables
-        @metadata = metadata
+        self.timekey == timekey && self.tag == tag && self.variables == variables
       end
     end
+
+    TimekeyCache = Struct.new(:time_int, :timekey)
   end
 end
