@@ -1,6 +1,7 @@
 require_relative '../helper'
 require 'fluent/plugin_helper/event_emitter'
 require 'fluent/plugin/base'
+require 'fluent/event_router'
 require 'flexmock/test_unit'
 
 class EventEmitterTest < Test::Unit::TestCase
@@ -13,6 +14,23 @@ class EventEmitterTest < Test::Unit::TestCase
 
   class Dummy < Fluent::Plugin::TestBase
     helpers :event_emitter
+  end
+
+  class DummyInput < Dummy
+    def metric_callback(es); end
+  end
+
+  def create_event_router
+    collector = Object.new
+    def collector.emit_events(_tag, _es); end
+    Fluent::EventRouter.new(collector, Object.new)
+  end
+
+  def create_input(event_router, plugin_id)
+    input = DummyInput.new
+    input.context_router = event_router
+    input.configure(config_element('ROOT', '', {'@id' => plugin_id}))
+    input
   end
 
   test 'can be instantiated to be able to emit with router' do
@@ -105,5 +123,83 @@ class EventEmitterTest < Test::Unit::TestCase
       ["source_only_router", "root_event_router"],
       [router_when_source_only, router_after_canceled]
     )
+  end
+
+  test 'attributes concurrent emits to each caller' do
+    event_router = create_event_router
+    input_a = create_input(event_router, 'input_a')
+    input_b = create_input(event_router, 'input_b')
+
+    input_a_sizes = []
+    input_b_sizes = []
+    event_router.add_metric_callbacks(input_a.plugin_id, ->(es) { input_a_sizes << es.size })
+    event_router.add_metric_callbacks(input_b.plugin_id, ->(es) { input_b_sizes << es.size })
+
+    input_a_router_called = Queue.new
+    input_b_router_called = Queue.new
+    router_instrumentation = Module.new do
+      define_method(:router) do
+        router = super()
+        case Thread.current[:event_emitter_test_input]
+        when :input_a
+          input_a_router_called << true
+          input_b_router_called.pop
+        when :input_b
+          input_b_router_called << true
+        end
+        router
+      end
+    end
+    input_a.singleton_class.prepend(router_instrumentation)
+    input_b.singleton_class.prepend(router_instrumentation)
+
+    Timeout.timeout(5) do
+      thread_a = Thread.new do
+        Thread.current[:event_emitter_test_input] = :input_a
+        input_a.router.emit_stream('test', Fluent::OneEventStream.new(Fluent::Engine.now, {'message' => 'a'}))
+      end
+      input_a_router_called.pop
+
+      thread_b = Thread.new do
+        Thread.current[:event_emitter_test_input] = :input_b
+        input_b.router.emit_stream('test', Fluent::OneEventStream.new(Fluent::Engine.now, {'message' => 'b'}))
+      end
+
+      thread_a.join
+      thread_b.join
+    end
+
+    assert_equal [1], input_a_sizes
+    assert_equal [1], input_b_sizes
+  end
+
+  test 'does not wrap the router when input metrics are disabled' do
+    event_router = create_event_router
+    input = DummyInput.new
+    input.system_config_override(enable_input_metrics: false)
+    input.context_router = event_router
+    input.configure(config_element('ROOT', '', {'@id' => 'input'}))
+
+    assert_same event_router, input.router
+  end
+
+  test 'attributes emits through retained routers to each caller' do
+    event_router = create_event_router
+    input_a = create_input(event_router, 'input_a')
+    input_b = create_input(event_router, 'input_b')
+
+    input_a_sizes = []
+    input_b_sizes = []
+    event_router.add_metric_callbacks(input_a.plugin_id, ->(es) { input_a_sizes << es.size })
+    event_router.add_metric_callbacks(input_b.plugin_id, ->(es) { input_b_sizes << es.size })
+
+    router_a = input_a.router
+    router_b = input_b.router
+
+    router_b.emit('test', Fluent::Engine.now, {'message' => 'b'})
+    router_a.emit('test', Fluent::Engine.now, {'message' => 'a'})
+
+    assert_equal [1], input_a_sizes
+    assert_equal [1], input_b_sizes
   end
 end

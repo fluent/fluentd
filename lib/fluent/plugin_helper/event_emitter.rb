@@ -30,17 +30,14 @@ module Fluent
         return Engine.root_agent.source_only_router if @_event_emitter_force_source_only_router
 
         if @_event_emitter_lazy_init
-          @router = @primary_instance.router
-        end
-        if @router.respond_to?(:caller_plugin_id=)
-          @router.caller_plugin_id = self.plugin_id
+          @router = event_emitter_wrap_router(@primary_instance.router)
         end
         @router
       end
 
       def router=(r)
         # not recommended now...
-        @router = r
+        @router = event_emitter_wrap_router(r)
       end
 
       def has_router?
@@ -58,6 +55,16 @@ module Fluent
       def event_emitter_cancel_source_only
         @_event_emitter_force_source_only_router = false
       end
+
+      def event_emitter_wrap_router(router)
+        # Only input plugins implement metric_callback.
+        if system_config.enable_input_metrics && respond_to?(:metric_callback) && router.respond_to?(:with_caller_plugin_id)
+          router.with_caller_plugin_id(self.plugin_id)
+        else
+          router
+        end
+      end
+      private :event_emitter_wrap_router
 
       def event_emitter_router(label_name)
         if label_name
@@ -90,7 +97,7 @@ module Fluent
       def configure(conf)
         require 'fluent/engine'
         super
-        @router = event_emitter_router(conf['@label'])
+        @router = event_emitter_wrap_router(event_emitter_router(conf['@label']))
       end
 
       def after_shutdown
