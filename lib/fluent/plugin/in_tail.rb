@@ -58,6 +58,8 @@ module Fluent::Plugin
       end
     end
 
+    class SymlinkRefusedError < StandardError; end
+
     def initialize
       super
       @paths = []
@@ -133,6 +135,8 @@ module Fluent::Plugin
     config_param :path_timezone, :string, default: nil
     desc 'Follow inodes instead of following file names. Guarantees more stable delivery and allows to use * in path pattern with rotating files'
     config_param :follow_inodes, :bool, default: false
+    desc 'Follow symbolic links in path. If false, a link is followed only at the leading directories, before the first wildcard or time format, of the path that finds the file. If several paths find a file, the one with the fewest leading directories decides. Paths are compared after a relative path is joined to the current directory, without resolving `..`.'
+    config_param :follow_symlinks, :bool, default: true
     desc 'Maximum length of line. The longer line is just skipped.'
     config_param :max_line_size, :size, default: nil
 
@@ -394,6 +398,11 @@ module Fluent::Plugin
       file_feed = @line_feeder.new_file_feed(flush_interval: @multiline_flush_interval)
       read_from_head = !@startup || @read_from_head
       tw = TailWatcher.new(target_info, pe, log, read_from_head, @follow_inodes, method(:update_watcher), file_feed, method(:io_handler), @metrics)
+      unless @follow_symlinks
+        # The depth of the path of the configuration which found the file.
+        tw.link_check_depth = @link_check_depths.fetch(target_info.path, 0)
+        tw.stat_file = ->(path) { stat_without_symlinks(path, tw.link_check_depth) }
+      end
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
 
       if @enable_watch_timer
@@ -435,7 +444,11 @@ module Fluent::Plugin
 
       # The file might be rotated or removed after collecting paths, so check inode again here.
       begin
-        target_info.ino = Fluent::FileWrapper.stat(path).ino
+        # A path which became a link after it was listed is not watched.
+        stat = @follow_symlinks ? Fluent::FileWrapper.stat(path) : stat_without_symlinks(path, @link_check_depths.fetch(path, 0))
+        return unless stat
+
+        target_info.ino = stat.ino
       rescue Errno::ENOENT, Errno::EACCES
         log.warn "stat() for #{path} failed. Continuing without tailing it."
         return
@@ -455,6 +468,9 @@ module Fluent::Plugin
       end
 
       @tails[path] = tw
+      if @follow_symlinks && File.symlink?(path)
+        log.info "#{path} is a symbolic link. It is tailed because follow_symlinks is true."
+      end
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
       tw.on_notify
     end
@@ -543,11 +559,14 @@ module Fluent::Plugin
         # In this case, only we have to do is detaching the current tail_watcher.
         if new_position_entry.read_inode == 0
           @tails[path] = setup_watcher(new_target_info, new_position_entry)
+          # The latest listing may not have the path, so keep the depth.
+          @tails[path].link_check_depth = tail_watcher.link_check_depth
           @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
           @tails[path].on_notify
         end
       else
         @tails[path] = setup_watcher(new_target_info, pe)
+        @tails[path].link_check_depth = tail_watcher.link_check_depth
         @tails[path].ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
         @tails[path].on_notify
       end
@@ -669,6 +688,7 @@ module Fluent::Plugin
         metrics: @metrics,
         max_line_size: @max_line_size,
       }
+      opts[:open_file] = ->(file) { open_without_symlinks(file, watcher.link_check_depth) } unless @follow_symlinks
       unless @encoding.nil?
         if @from_encoding.nil?
           opts[:encoding] = @encoding
