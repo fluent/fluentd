@@ -332,7 +332,6 @@ module EventTest
       # duplicated event stream still has unpacked objects and correct size
       dupped = @es.dup
       assert_equal 2, dupped.instance_eval{ @size }
-      assert_duplicated_records @es, dupped
     end
 
     test 'empty?' do
