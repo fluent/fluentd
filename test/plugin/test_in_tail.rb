@@ -1457,7 +1457,8 @@ class TailInputTest < Test::Unit::TestCase
         assert_equal(10, rotation_test_event_count(d, "late"))
       end
 
-      def test_failed_first_open_retries_correct_inode_after_rotation_and_unwatch
+      data("follow_inodes false" => false, "follow_inodes true" => true)
+      def test_failed_first_open_retries_correct_inode_after_rotation_and_unwatch(follow_inodes)
         limit_bytes = Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ
         path = "#{@tmp_dir}/tail.log"
         write_rotation_test_lines(path, "a", 1)
@@ -1465,7 +1466,7 @@ class TailInputTest < Test::Unit::TestCase
                                   "path" => "#{@tmp_dir}/*.log", "pos_file" => "#{@tmp_dir}/tail.pos", "tag" => "t1",
                                   "rotate_wait" => 2, "refresh_interval" => "1h", "limit_recently_modified" => 60,
                                   "read_bytes_limit_per_second" => limit_bytes, "read_from_head" => true,
-                                  "format" => "/(?<message>.*)/", "enable_stat_watcher" => false,
+                                  "format" => "/(?<message>.*)/", "enable_stat_watcher" => false, "follow_inodes" => follow_inodes,
                                 })
         d = create_driver(config, false)
         original_open = Fluent::FileWrapper.method(:open)

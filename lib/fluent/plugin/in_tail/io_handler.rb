@@ -375,15 +375,15 @@ module Fluent::Plugin
           byte_limit_reached = limit_bytes_per_second_reached?
           group_limit_reached = group_watcher&.limit_lines_reached?(@path)
           if byte_limit_reached || group_limit_reached
-            if byte_limit_reached && !group_limit_reached && !@read_error && @shared_read_bytes_limit
+            if byte_limit_reached && !group_limit_reached && @shared_read_bytes_limit &&
+                !(@read_error && path_points_to_another_file?)
               preserve_io
+              @read_error = false if @io
               @eof = false unless eof_current?
             end
             @metrics.throttled.inc
             return
           end
-
-          @final_shutdown_read_started = true if final_shutdown_read?
 
           with_io do |io|
             iobuf = ''.force_encoding(@encoding)
@@ -393,6 +393,8 @@ module Fluent::Plugin
               retried_lines = !@lines.empty?
 
               if !io.nil? && @lines.empty?
+                @final_shutdown_read_started = true if final_shutdown_read?
+
                 begin
                   while true
                     @read_bytes_limit_state.start_reading
