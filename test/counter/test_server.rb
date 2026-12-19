@@ -256,6 +256,13 @@ class CounterServerTest < ::Test::Unit::TestCase
       assert_nil extract_value_from_counter(@server, @scope, @name)
     end
 
+    test 'return an error for the second key when the same key is passed twice with random option' do
+      result = @server.send('delete', [@name, @name], @scope, { 'random' => true })
+
+      assert_equal [@name], result['data'].map { |v| v['name'] }
+      assert_equal ['unknown_key'], result['errors']&.map { |e| e['code'] }
+    end
+
     data(
       empty: [[], 'One or more `params` are required'],
       empty_key: [[''], '`key` is the invalid format'],
@@ -458,6 +465,14 @@ class CounterServerTest < ::Test::Unit::TestCase
       assert_nil result['errors']
       assert_equal [true], result['data'].map { |v| v['success'] }
       assert_equal 0, extract_value_from_counter(@server, @scope, @name)['current']
+    end
+
+    test 'return a result for each key when the same key is passed twice with random option' do
+      travel(@travel_sec)
+      result = @server.send('reset', [@name, @name], @scope, { 'random' => true })
+
+      assert_nil result['errors']
+      assert_equal [true, false], result['data'].map { |v| v['success'] }
     end
 
     data(
