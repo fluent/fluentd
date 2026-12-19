@@ -2,6 +2,7 @@ require_relative '../helper'
 require 'fluent/test/driver/output'
 require 'fluent/plugin/out_forward'
 require 'flexmock/test_unit'
+require 'timecop'
 
 require 'fluent/test/driver/input'
 require 'fluent/plugin/in_forward'
@@ -899,6 +900,75 @@ EOL
       assert_empty instance.buffer.queue
       assert_nil instance.retry
     ensure
+      server_socks&.each { |sock| sock.close unless sock.closed? }
+    end
+
+    test 'does not roll back the newer send through the secondary' do
+      @d = d = create_driver(%[
+        heartbeat_type none
+        <server>
+          host #{TARGET_HOST}
+          port #{@target_port}
+        </server>
+        <buffer tag>
+          flush_thread_count 0
+          retry_type periodic
+          retry_wait 1s
+          retry_randomize false
+          retry_timeout 60s
+          retry_secondary_threshold 0.1
+        </buffer>
+        <secondary>
+          @type forward
+          require_ack_response true
+          ack_response_timeout 3s
+          heartbeat_type none
+          <server>
+            host #{TARGET_HOST}
+            port #{@target_port}
+          </server>
+        </secondary>
+      ])
+      instance = d.instance
+      secondary = instance.secondary
+      original_thread_create = secondary.method(:thread_create)
+      secondary.define_singleton_method(:thread_create) do |title, &block|
+        title == :out_forward_receiving_ack ? nil : original_thread_create.call(title, &block)
+      end
+      d.instance_start
+      server_socks = use_loopback_connections(secondary)
+
+      instance.retry_for_error_chunk = true
+      stub(instance).write(anything) { raise IOError, 'primary unavailable' }
+      send_test_chunk(instance)
+      chunk_id = instance.buffer.queue.first.unique_id
+      Timecop.freeze(instance.retry.secondary_transition_at)
+      assert_true instance.retry.secondary?
+
+      send_test_chunk(instance, emit: false)
+      info = instance.dequeued_chunks.first
+      info.time = Time.now - info.timeout - 1
+      instance.try_rollback_write
+      send_test_chunk(instance, emit: false)
+      retry_count = instance.statistics["output"]["retry_count"]
+      waitings = secondary.instance_variable_get(:@ack_handler).instance_variable_get(:@ack_waitings)
+      assert_equal 2, waitings.size
+
+      waitings.last.expired_time = Float::INFINITY
+      waitings.first.expired_time = Fluent::Clock.now - 1
+      secondary.__send__(:ack_check, 0)
+
+      assert_equal [chunk_id], instance.buffer.dequeued.keys
+      assert_equal retry_count, instance.statistics["output"]["retry_count"]
+
+      waitings.last.expired_time = Fluent::Clock.now - 1
+      secondary.__send__(:ack_check, 0)
+
+      assert_empty instance.buffer.dequeued
+      assert_equal [chunk_id], instance.buffer.queue.map(&:unique_id)
+      assert_equal retry_count + 1, instance.statistics["output"]["retry_count"]
+    ensure
+      Timecop.return
       server_socks&.each { |sock| sock.close unless sock.closed? }
     end
   end
