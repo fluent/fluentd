@@ -815,6 +815,60 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       assert(@i.buffer.stage.size == 1)
       assert(@i.buffer.queue.all?{|c| c.empty? })
     end
+
+    data('explicit rollback' => :explicit, 'delayed commit timeout' => :timeout)
+    test 'logs dropped records when a rollback reaches the retry limit' do |rollback|
+      hash = {
+        'flush_mode' => :lazy,
+        'flush_thread_count' => 0,
+        'queued_chunks_limit_size' => 10,
+        'retry_type' => :periodic,
+        'retry_wait' => 3,
+        'retry_randomize' => false,
+        'retry_max_times' => 1,
+        'delayed_commit_timeout' => 1
+      }
+      @i.configure(config_element('ROOT','',{},[config_element('buffer','tag',hash)]))
+      @i.register(:prefer_buffered_processing){ true }
+      @i.register(:prefer_delayed_commit){ true }
+      @i.start
+      @i.after_start
+
+      Timecop.freeze(Time.now)
+      @i.emit_events('test.tag.1', dummy_event_stream())
+      @i.emit_events('test.tag.2', dummy_event_stream())
+      @i.buffer.enqueue_all
+      chunks = @i.buffer.queue.dup
+
+      message = '[error]: Hit limit for retries. dropping all chunks in the buffer queue.'
+      2.times do |attempt|
+        @i.send(:try_flush)
+        assert_equal [chunks.first.unique_id], @i.buffer.dequeued.keys
+
+        if rollback == :explicit
+          assert_true @i.rollback_write(chunks.first.unique_id)
+        else
+          Timecop.freeze(Time.now + 2)
+          @i.send(:try_rollback_write)
+        end
+
+        if attempt == 0
+          assert_equal 6, @i.buffer.queued_records
+          assert_false @i.log.out.logs.any? { |line| line.include?(message) }
+          Timecop.freeze(@i.retry.next_time)
+        end
+      end
+
+      assert_equal 2, @i.rollback_count
+      assert_empty @i.buffer.dequeued
+      assert_empty @i.buffer.queue
+      assert_nil @i.retry
+      assert{ chunks.all?(&:empty?) }
+      logs = @i.log.out.logs.select { |line| line.include?(message) }
+      assert_equal 1, logs.size
+      assert_include logs.first, 'retry_times=1'
+      assert_include logs.first, 'records=6'
+    end
   end
 
   sub_test_case 'buffered output configured as retry_forever' do
