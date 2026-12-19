@@ -2042,10 +2042,10 @@ EOL
       fake_ack_handler.define_singleton_method(:collect_response) do |_interval, &block|
         next if @yielded
         @yielded = true
-        block.call('chunk-id', node, sock, result)
+        block.call('chunk-id', node, sock, result, false, 42)
       end
       instance.instance_variable_set(:@ack_handler, fake_ack_handler)
-      stub(instance).rollback_write
+      mock(instance).rollback_write('chunk-id', update_retry: false, write_id: 42).once
 
       cm = instance.instance_variable_get(:@connection_manager)
       mock(cm).discard(sock).once
