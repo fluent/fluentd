@@ -1177,6 +1177,15 @@ module Fluent
         end
       end
 
+      def dequeued_write_id(chunk_id)
+        return @primary_instance.dequeued_write_id(chunk_id) if @as_secondary
+        return nil unless @dequeued_chunks_mutex
+
+        @dequeued_chunks_mutex.synchronize do
+          @dequeued_chunks.reverse_each.find{ |info| info.chunk_id == chunk_id }&.write_id
+        end
+      end
+
       # update_retry parameter is for preventing busy loop by async write
       # We will remove this parameter by re-design retry_state management between threads.
       def rollback_write(chunk_id, update_retry: true, write_id: nil)
@@ -1191,7 +1200,8 @@ module Fluent
           @dequeued_chunks.delete_if{ |info| info.chunk_id == chunk_id }
         end
         # returns true if chunk was rollbacked as expected
-        #         false if chunk was already flushed and couldn't be rollbacked unexpectedly
+        #         false if chunk was already flushed and couldn't be rollbacked unexpectedly,
+        #              or if a newer send replaced the write
         # in many cases, false can be just ignored
         if @buffer.takeback_chunk(chunk_id)
           @rollback_count_metrics.inc

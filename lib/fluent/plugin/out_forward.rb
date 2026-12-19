@@ -389,7 +389,7 @@ module Fluent::Plugin
         return
       end
       tag = chunk.metadata.tag
-      write_id = dequeued_chunk_write_id(chunk.unique_id)
+      write_id = dequeued_write_id(chunk.unique_id)
       service_discovery_select_service { |node| node.send_data(tag, chunk, write_id: write_id) }
       last_ack if @require_ack_response && @suspend_flush
     end
@@ -467,15 +467,6 @@ module Fluent::Plugin
     end
 
     private
-
-    def dequeued_chunk_write_id(chunk_id)
-      output = @as_secondary ? @primary_instance : self
-      return nil unless output.dequeued_chunks_mutex && output.dequeued_chunks
-
-      output.dequeued_chunks_mutex.synchronize do
-        output.dequeued_chunks.reverse_each.find{ |info| info.chunk_id == chunk_id }&.write_id
-      end
-    end
 
     # SO_LINGER of 0 seconds discards the data that is not sent yet when the socket is closed.
     def transfer_linger_timeout
