@@ -814,12 +814,6 @@ EOL
         block.call(client, request_info)
         ack.enqueue(client) if ack
       end
-      connection_manager.define_singleton_method(:discard) do |sock|
-        sock.close unless sock.closed?
-      end
-      connection_manager.define_singleton_method(:close) do |sock|
-        sock.close unless sock.closed?
-      end
       instance.nodes.each do |node|
         node.instance_variable_set(:@connection_manager, connection_manager)
       end
@@ -854,6 +848,7 @@ EOL
       assert_not_nil waitings.first.write_id
       assert_not_equal waitings.first.write_id, waitings.last.write_id
       waitings.first.expired_time = Fluent::Clock.now - 1
+      waitings.last.expired_time = Float::INFINITY
 
       instance.__send__(:ack_check, 0)
 
@@ -893,6 +888,8 @@ EOL
       chunk_id = instance.sent_chunk_ids.first
       assert_not_nil instance.retry
       server_socks.last.write({'ack' => Base64.encode64(chunk_id)}.to_msgpack)
+      waitings = instance.ack_handler.instance_variable_get(:@ack_waitings)
+      waitings.each { |waiting| waiting.expired_time = Float::INFINITY }
 
       instance.__send__(:ack_check, 0)
 
