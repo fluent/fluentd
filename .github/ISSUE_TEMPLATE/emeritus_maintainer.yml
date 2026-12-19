@@ -1,0 +1,54 @@
+name: Move a Maintainer to Emeritus
+description: Request to move a maintainer to emeritus status (for Fluentd maintainers only)
+title: "Move @<GitHub account> to emeritus maintainer"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is for Fluentd maintainers. Use it when a maintainer steps down, or when maintainers propose to move an inactive maintainer to emeritus status.
+
+        If you are stepping down by yourself, thank you very much for all your work on Fluentd. We are grateful for your time and help, and you are always welcome back.
+        See [GOVERNANCE.md](https://github.com/fluent/fluentd/blob/master/GOVERNANCE.md) and [MAINTAINERS.md](https://github.com/fluent/fluentd/blob/master/MAINTAINERS.md).
+  - type: input
+    id: account
+    attributes:
+      label: GitHub account
+      description: The GitHub account of the maintainer who moves to emeritus status
+      placeholder: "@octocat"
+    validations:
+      required: true
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type of request
+      options:
+        - I am stepping down and moving to emeritus status by myself
+        - Proposal by other maintainers
+    validations:
+      required: true
+  - type: textarea
+    id: reason
+    attributes:
+      label: Reason
+      description: |
+        Why the maintainer moves to emeritus status. For a proposal by other maintainers, write how the maintainer has been inactive and how you contacted them.
+    validations:
+      required: false
+  - type: checkboxes
+    id: access
+    attributes:
+      label: Access to remove or change
+      description: Leave these unchecked. They become a to-do list in this issue, and maintainers check each one when it is done.
+      options:
+        - label: Move the entry in MAINTAINERS.md to the emeritus list
+        - label: Remove from the maintainers team in the fluent GitHub organization
+        - label: Remove the owner role in the fluent GitHub organization
+        - label: Remove owner access to the fluentd gem on RubyGems.org
+        - label: Remove access to security advisories and other private channels
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Add any other context here, such as a thanks message or a link to the vote.
+    validations:
+      required: false
