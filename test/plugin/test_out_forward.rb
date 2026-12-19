@@ -2,6 +2,7 @@ require_relative '../helper'
 require 'fluent/test/driver/output'
 require 'fluent/plugin/out_forward'
 require 'flexmock/test_unit'
+require 'timecop'
 
 require 'fluent/test/driver/input'
 require 'fluent/plugin/in_forward'
@@ -775,6 +776,198 @@ EOL
     server_thread&.kill
     socks&.each(&:close)
     server&.close
+  end
+
+  sub_test_case 'an ack timeout after a delayed commit resend' do
+    def create_no_ack_thread_driver
+      d = create_driver(%[
+        require_ack_response true
+        ack_response_timeout 3s
+        heartbeat_type none
+        <server>
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <buffer tag>
+          flush_thread_count 0
+          delayed_commit_timeout 3s
+        </buffer>
+      ])
+      original_thread_create = d.instance.method(:thread_create)
+      d.instance.define_singleton_method(:thread_create) do |title, &block|
+        title == :out_forward_receiving_ack ? nil : original_thread_create.call(title, &block)
+      end
+      d.instance_start
+      d
+    end
+
+    def use_loopback_connections(instance)
+      server_socks = []
+      connection_manager = Object.new
+      connection_manager.define_singleton_method(:connect) do |host:, port:, hostname:, ack: nil, &block|
+        listener = TCPServer.new('127.0.0.1', 0)
+        client = TCPSocket.new('127.0.0.1', listener.addr[1])
+        server = listener.accept
+        listener.close
+        server_socks << server
+        request_info = Fluent::Plugin::ForwardOutput::ConnectionManager::RequestInfo.new(:established)
+        block.call(client, request_info)
+        ack.enqueue(client) if ack
+      end
+      instance.nodes.each do |node|
+        node.instance_variable_set(:@connection_manager, connection_manager)
+      end
+      server_socks
+    end
+
+    def send_test_chunk(instance, emit: true)
+      if emit
+        instance.emit_events('test', Fluent::OneEventStream.new(event_time, {'message' => 'synthetic'}))
+        instance.buffer.enqueue_all(true)
+      end
+      instance.try_flush
+    end
+
+    def resend_after_delayed_commit_timeout(instance)
+      send_test_chunk(instance)
+      info = instance.dequeued_chunks.first
+      info.time = Time.now - info.timeout - 1
+      instance.try_rollback_write
+      send_test_chunk(instance, emit: false)
+    end
+
+    test 'does not roll back the newer send' do
+      @d = d = create_no_ack_thread_driver
+      instance = d.instance
+      server_socks = use_loopback_connections(instance)
+
+      resend_after_delayed_commit_timeout(instance)
+      chunk_id = instance.sent_chunk_ids.first
+      waitings = instance.ack_handler.instance_variable_get(:@ack_waitings)
+      assert_equal 2, waitings.size
+      assert_not_nil waitings.first.write_id
+      assert_not_equal waitings.first.write_id, waitings.last.write_id
+      waitings.first.expired_time = Fluent::Clock.now - 1
+      waitings.last.expired_time = Float::INFINITY
+
+      instance.__send__(:ack_check, 0)
+
+      assert_equal [chunk_id], instance.buffer.dequeued.keys
+      assert_empty instance.buffer.queue
+    ensure
+      server_socks&.each { |sock| sock.close unless sock.closed? }
+    end
+
+    test 'rolls back the current send' do
+      @d = d = create_no_ack_thread_driver
+      instance = d.instance
+      server_socks = use_loopback_connections(instance)
+
+      resend_after_delayed_commit_timeout(instance)
+      chunk_id = instance.sent_chunk_ids.first
+      retry_state = instance.retry
+      waitings = instance.ack_handler.instance_variable_get(:@ack_waitings)
+      assert_equal 2, waitings.size
+      waitings.last.expired_time = Fluent::Clock.now - 1
+
+      instance.__send__(:ack_check, 0)
+
+      assert_empty instance.buffer.dequeued
+      assert_equal [chunk_id], instance.buffer.queue.map(&:unique_id)
+      assert_same retry_state, instance.retry
+    ensure
+      server_socks&.each { |sock| sock.close unless sock.closed? }
+    end
+
+    test 'commits the current send with a valid ack' do
+      @d = d = create_no_ack_thread_driver
+      instance = d.instance
+      server_socks = use_loopback_connections(instance)
+
+      resend_after_delayed_commit_timeout(instance)
+      chunk_id = instance.sent_chunk_ids.first
+      assert_not_nil instance.retry
+      server_socks.last.write({'ack' => Base64.encode64(chunk_id)}.to_msgpack)
+      waitings = instance.ack_handler.instance_variable_get(:@ack_waitings)
+      waitings.each { |waiting| waiting.expired_time = Float::INFINITY }
+
+      instance.__send__(:ack_check, 0)
+
+      assert_empty instance.buffer.dequeued
+      assert_empty instance.buffer.queue
+      assert_nil instance.retry
+    ensure
+      server_socks&.each { |sock| sock.close unless sock.closed? }
+    end
+
+    test 'does not roll back the newer send through the secondary' do
+      @d = d = create_driver(%[
+        heartbeat_type none
+        <server>
+          host #{TARGET_HOST}
+          port #{@target_port}
+        </server>
+        <buffer tag>
+          flush_thread_count 0
+          retry_type periodic
+          retry_wait 1s
+          retry_randomize false
+          retry_timeout 60s
+          retry_secondary_threshold 0.1
+        </buffer>
+        <secondary>
+          @type forward
+          require_ack_response true
+          ack_response_timeout 3s
+          heartbeat_type none
+          <server>
+            host #{TARGET_HOST}
+            port #{@target_port}
+          </server>
+        </secondary>
+      ])
+      instance = d.instance
+      secondary = instance.secondary
+      original_thread_create = secondary.method(:thread_create)
+      secondary.define_singleton_method(:thread_create) do |title, &block|
+        title == :out_forward_receiving_ack ? nil : original_thread_create.call(title, &block)
+      end
+      d.instance_start
+      server_socks = use_loopback_connections(secondary)
+
+      instance.retry_for_error_chunk = true
+      stub(instance).write(anything) { raise IOError, 'primary unavailable' }
+      send_test_chunk(instance)
+      chunk_id = instance.buffer.queue.first.unique_id
+      Timecop.freeze(instance.retry.secondary_transition_at)
+      assert_true instance.retry.secondary?
+
+      send_test_chunk(instance, emit: false)
+      info = instance.dequeued_chunks.first
+      info.time = Time.now - info.timeout - 1
+      instance.try_rollback_write
+      send_test_chunk(instance, emit: false)
+      retry_count = instance.statistics["output"]["retry_count"]
+      waitings = secondary.instance_variable_get(:@ack_handler).instance_variable_get(:@ack_waitings)
+      assert_equal 2, waitings.size
+
+      waitings.last.expired_time = Float::INFINITY
+      waitings.first.expired_time = Fluent::Clock.now - 1
+      secondary.__send__(:ack_check, 0)
+
+      assert_equal [chunk_id], instance.buffer.dequeued.keys
+      assert_equal retry_count, instance.statistics["output"]["retry_count"]
+
+      waitings.last.expired_time = Fluent::Clock.now - 1
+      secondary.__send__(:ack_check, 0)
+
+      assert_empty instance.buffer.dequeued
+      assert_equal [chunk_id], instance.buffer.queue.map(&:unique_id)
+      assert_equal retry_count + 1, instance.statistics["output"]["retry_count"]
+    ensure
+      Timecop.return
+      server_socks&.each { |sock| sock.close unless sock.closed? }
+    end
   end
 
   TLS_CLIENT_CONFIG = "transport tls\ntls_insecure_mode true"
@@ -1849,10 +2042,10 @@ EOL
       fake_ack_handler.define_singleton_method(:collect_response) do |_interval, &block|
         next if @yielded
         @yielded = true
-        block.call('chunk-id', node, sock, result)
+        block.call('chunk-id', node, sock, result, false, 42)
       end
       instance.instance_variable_set(:@ack_handler, fake_ack_handler)
-      stub(instance).rollback_write
+      mock(instance).rollback_write('chunk-id', update_retry: false, write_id: 42).once
 
       cm = instance.instance_variable_get(:@connection_manager)
       mock(cm).discard(sock).once
