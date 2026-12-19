@@ -332,6 +332,7 @@ module EventTest
       # duplicated event stream still has unpacked objects and correct size
       dupped = @es.dup
       assert_equal 2, dupped.instance_eval{ @size }
+      assert_duplicated_records @es, dupped
     end
 
     test 'empty?' do
@@ -454,6 +455,14 @@ module EventTest
       # duplicated event stream still has unpacked objects and correct size
       dupped = @es.dup
       assert_equal 2, dupped.instance_eval{ @size }
+      assert_duplicated_records @es, dupped
+    end
+
+    test 'dup with zstd' do
+      entries = compress(@packed_record, type: :zstd)
+      es = CompressedMessagePackEventStream.new(entries, nil, 2, compress: :zstd)
+      assert_duplicated_records es, es.dup
+      assert_duplicated_records es, es.dup
     end
 
     test 'repeatable?' do
