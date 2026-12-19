@@ -233,14 +233,6 @@ module Fluent
       true
     end
 
-    def dup
-      if @unpacked_times
-        self.class.new(@compressed_data.dup, nil, @size, unpacked_times: @unpacked_times, unpacked_records: @unpacked_records.map(&:dup), compress: @type, decompression_size_limit: @decompression_size_limit)
-      else
-        self.class.new(@compressed_data.dup, nil, @size, compress: @type, decompression_size_limit: @decompression_size_limit)
-      end
-    end
-
     def ensure_unpacked!(unpacker: nil)
       return if @unpacked_times && @unpacked_records
       @unpacked_times = []
