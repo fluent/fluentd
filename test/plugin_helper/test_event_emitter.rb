@@ -183,6 +183,28 @@ class EventEmitterTest < Test::Unit::TestCase
     assert_same event_router, input.router
   end
 
+  test 'scopes a router given by router=' do
+    event_router = create_event_router
+    input = create_input(create_event_router, 'input')
+    sizes = []
+    event_router.add_metric_callbacks('input', ->(es) { sizes << es.size })
+
+    input.router = event_router
+    input.router.emit('test', Fluent::Engine.now, {'message' => 'a'})
+    event_router.emit('test', Fluent::Engine.now, {'message' => 'unscoped'})
+
+    assert_equal [1], sizes
+  end
+
+  test 'does not wrap the router of plugins other than input' do
+    event_router = create_event_router
+    plugin = Dummy.new
+    plugin.context_router = event_router
+    plugin.configure(config_element())
+
+    assert_same event_router, plugin.router
+  end
+
   test 'attributes emits through retained routers to each caller' do
     event_router = create_event_router
     input_a = create_input(event_router, 'input_a')

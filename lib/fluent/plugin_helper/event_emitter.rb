@@ -30,7 +30,7 @@ module Fluent
         return Engine.root_agent.source_only_router if @_event_emitter_force_source_only_router
 
         if @_event_emitter_lazy_init
-          @router = event_emitter_wrap_router(@primary_instance.router)
+          @router = @primary_instance.router
         end
         @router
       end
