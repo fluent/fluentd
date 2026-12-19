@@ -93,6 +93,15 @@ module Fluent
       @caller_plugin_id = caller_plugin_id
     end
 
+    def with_caller_plugin_id(caller_plugin_id)
+      return self if caller_plugin_id == @caller_plugin_id
+
+      # dup shares the match rules and metric callback registry with this router.
+      router = dup
+      router.caller_plugin_id = caller_plugin_id
+      router
+    end
+
     def find_callback
       if @caller_plugin_id
         @metric_callbacks[@caller_plugin_id]
