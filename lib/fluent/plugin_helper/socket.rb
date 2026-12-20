@@ -101,6 +101,7 @@ module Fluent
 
         host_is_ipaddress = IPAddr.new(host) rescue false
         fqdn ||= host unless host_is_ipaddress
+        hostname_to_verify = fqdn || host
 
         context = OpenSSL::SSL::SSLContext.new
 
@@ -180,7 +181,7 @@ module Fluent
         begin
           if verify_fqdn
             log.trace "checking peer's certificate", subject: sock.peer_cert.subject
-            sock.post_connection_check(fqdn)
+            sock.post_connection_check(hostname_to_verify)
             verify = sock.verify_result
             if verify != OpenSSL::X509::V_OK
               err_name = Socket.tls_verify_result_name(verify)
@@ -189,6 +190,7 @@ module Fluent
             end
           end
         rescue OpenSSL::SSL::SSLError => e
+          sock.close rescue nil
           log.warn "failed to verify certification while connecting tls session", host: host, fqdn: fqdn, error: e
           raise
         end
