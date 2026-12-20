@@ -72,24 +72,18 @@ class SocketHelperTest < Test::Unit::TestCase
 
     def do_start
       @thread = Thread.new(@server) do |s|
-        socks, _, _ = IO.select([s.accept, @r], nil, nil)
+        socks, _, _ = IO.select([s.to_io, @r], nil, nil)
 
-        if socks.include?(@r)
-          break
-        end
-
-        sock = socks.first
-        buf = +''
-        loop do
-          b = sock.read_nonblock(1024, nil, exception: false)
-          if b == :wait_readable || b.nil?
-            break
+        unless socks.include?(@r)
+          begin
+            sock = s.accept
+            buf = sock.readpartial(1024)
+            sock.write(buf)
+          rescue EOFError, OpenSSL::SSL::SSLError, SystemCallError
+          ensure
+            sock.close if sock
           end
-          buf << b
         end
-
-        sock.write(buf)
-        sock.close
       end
     end
   end
