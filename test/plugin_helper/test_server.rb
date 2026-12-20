@@ -10,6 +10,13 @@ require 'fileutils'
 class ServerPluginHelperTest < Test::Unit::TestCase
   class Dummy < Fluent::Plugin::TestBase
     helpers :server
+
+    # If a test stops the plugin before the event loop runs, the loop is not stopped
+    # and Thread#close waits 1 second for it.
+    def after_start
+      super
+      waiting(10){ Thread.pass until event_loop_running? }
+    end
   end
 
   TMP_DIR = File.expand_path(File.dirname(__FILE__) + "/../tmp/plugin_helper_server")
