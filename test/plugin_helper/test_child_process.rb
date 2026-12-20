@@ -16,6 +16,7 @@ class ChildProcessTest < Test::Unit::TestCase
     @d = Dummy.new
     @d.configure(config_element())
     @d.start
+    @d.after_start
   end
 
   teardown do
@@ -34,6 +35,13 @@ class ChildProcessTest < Test::Unit::TestCase
       super
       @_child_process_kill_timeout = 1
     end
+
+    # If a test stops the plugin before the event loop runs, the loop is not stopped
+    # and Thread#close waits 1 second for it.
+    def after_start
+      super
+      waiting(10){ Thread.pass until event_loop_running? }
+    end
   end
 
   test 'can be instantiated' do
@@ -50,11 +58,15 @@ class ChildProcessTest < Test::Unit::TestCase
     assert d1.log
 
     d1.start
-
-    d1.stop
-    d1.shutdown
-    d1.close
-    d1.terminate
+    begin
+      d1.after_start
+    ensure
+      d1.stop
+      d1.shutdown
+      d1.close
+      d1.terminate
+    end
+    assert_equal [], d1.log.out.logs
   end
 
   test 'can execute external command asynchronously' do
