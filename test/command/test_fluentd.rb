@@ -140,7 +140,7 @@ class TestFluentdCommand < ::Test::Unit::TestCase
       execute_command(cmdline, @tmp_dir, env) do |pid, stdout|
         begin
           waiting(timeout) do
-            while process_exist?(pid)
+            loop do
               readables, _, _ = IO.select([stdout], nil, nil, 1)
               next unless readables
               break if readables.first.eof?
