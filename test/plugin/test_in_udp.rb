@@ -269,7 +269,7 @@ class UdpInputTest < Test::Unit::TestCase
   test 'message_length_limit' do
     message_length_limit = 32
 
-    if Fluent.windows?
+    if udp_drops_oversized_datagram?
       expected_records = ["0" * 30, "4" * 30]
     else
       expected_records = 1.upto(3).collect do |i|

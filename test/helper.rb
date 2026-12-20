@@ -205,6 +205,12 @@ def ipv6_enabled?
   end
 end
 
+# On Windows, Ruby before 4.1 drops a UDP datagram larger than the receive buffer with EMSGSIZE.
+# Ruby 4.1 returns it truncated as on other platforms (ruby/ruby@cb27ac1418).
+def udp_drops_oversized_datagram?
+  Fluent.windows? && Gem::Version.new(RUBY_VERSION) < Gem::Version.new("4.1")
+end
+
 dl_opts = {}
 dl_opts[:log_level] = ServerEngine::DaemonLogger::WARN
 logdev = Fluent::Test::DummyLogDevice.new
