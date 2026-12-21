@@ -74,4 +74,41 @@ class TimezoneTest < ::Test::Unit::TestCase
     # must not be accepted as a stand-in for '+10:00'.
     assert_nil Fluent::Timezone.formatter('+09:60', '%Y-%m-%dT%H:%M:%S%z')
   end
+
+  # A formatter takes an Integer (seconds), an EventTime or a Time.
+  TIMES = [0, Fluent::EventTime.new(0), Time.at(0)]
+
+  def test_formatter_takes_integer_event_time_and_time
+    {
+      ['+09:00', '%Y-%m-%dT%H:%M:%S%z'] => '1970-01-01T09:00:00+0900',
+      ['+09:00', Strftime.new('%Y-%m-%dT%H:%M:%S%z')] => '1970-01-01T09:00:00+0900',
+      ['+09:00', nil] => '1970-01-01T09:00:00+09:00',
+      ['Asia/Tokyo', '%Y-%m-%dT%H:%M:%S%z'] => '1970-01-01T09:00:00+0900',
+      ['Asia/Tokyo', Strftime.new('%Y-%m-%dT%H:%M:%S%z')] => '1970-01-01T09:00:00+0900',
+      ['Asia/Tokyo', nil] => '1970-01-01T09:00:00+09:00',
+    }.each do |(timezone, format), expected|
+      formatter = Fluent::Timezone.formatter(timezone, format)
+      TIMES.each do |time|
+        assert_equal expected, formatter.call(time), "#{timezone} #{format.inspect} #{time.inspect}"
+      end
+    end
+  end
+
+  def test_formatter_does_not_depend_on_its_self
+    ['+09:00', 'Asia/Tokyo'].each do |timezone|
+      formatter = Fluent::Timezone.formatter(timezone, '%Y-%m-%dT%H:%M:%S%z')
+      TIMES.each do |time|
+        assert_equal '1970-01-01T09:00:00+0900', Object.new.instance_exec(time, &formatter), "#{timezone} #{time.inspect}"
+      end
+    end
+    offset = Fluent::Timezone.utc_offset('Asia/Tokyo')
+    assert_equal 32400, Object.new.instance_exec(0, &offset)
+  end
+
+  def test_utc_offset_of_a_region_takes_integer_event_time_and_time
+    offset = Fluent::Timezone.utc_offset('Asia/Tokyo')
+    TIMES.each do |time|
+      assert_equal 32400, offset.call(time), time.inspect
+    end
+  end
 end

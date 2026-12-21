@@ -97,9 +97,12 @@ module Fluent
       end
     end
 
-    using IntegerExt
-
     # Create a formatter for a timezone and optionally a format.
+    #
+    # The formatter takes a time in seconds (an Integer), an EventTime or a
+    # Time; it converts an Integer with Time.at and asks anything else for
+    # its own to_time. The conversion is written in each Proc so that it
+    # does not depend on the Proc's self.
     #
     # An Proc object is returned. If the given timezone is invalid,
     # nil is returned.
@@ -115,15 +118,15 @@ module Fluent
         case
         when format.is_a?(String)
           return Proc.new {|time|
-            time.to_time.localtime(offset).strftime(format)
+            (Integer === time ? Time.at(time) : time.to_time).localtime(offset).strftime(format)
           }
         when format.is_a?(Strftime)
           return Proc.new {|time|
-            format.exec(time.to_time.localtime(offset))
+            format.exec((Integer === time ? Time.at(time) : time.to_time).localtime(offset))
           }
         else
           return Proc.new {|time|
-            time.to_time.localtime(offset).iso8601
+            (Integer === time ? Time.at(time) : time.to_time).localtime(offset).iso8601
           }
         end
       end
@@ -139,17 +142,17 @@ module Fluent
         case
         when format.is_a?(String)
           return Proc.new {|time|
-            time = time.to_time
+            time = Integer === time ? Time.at(time) : time.to_time
             time.localtime(tz.period_for_utc(time).utc_total_offset).strftime(format)
           }
         when format.is_a?(Strftime)
           return Proc.new {|time|
-            time = time.to_time
+            time = Integer === time ? Time.at(time) : time.to_time
             format.exec(time.localtime(tz.period_for_utc(time).utc_total_offset))
           }
         else
           return Proc.new {|time|
-            time = time.to_time
+            time = Integer === time ? Time.at(time) : time.to_time
             time.localtime(tz.period_for_utc(time).utc_total_offset).iso8601
           }
         end
@@ -167,7 +170,7 @@ module Fluent
       when NAME_PATTERN
         tz = TZInfo::Timezone.get(timezone)
         ->(time) {
-          tz.period_for_utc(time.to_time).utc_total_offset
+          tz.period_for_utc(Integer === time ? Time.at(time) : time.to_time).utc_total_offset
         }
       end
     end
