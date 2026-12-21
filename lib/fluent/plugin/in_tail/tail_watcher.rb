@@ -18,6 +18,7 @@ require 'fluent/plugin/input'
 require 'fluent/file_wrapper'
 require 'fluent/plugin/in_tail/position_file'
 require 'fluent/plugin/in_tail/compatibility'
+require 'fluent/plugin/in_tail/io_handler'
 
 module Fluent::Plugin
   class TailInput < Fluent::Plugin::Input
@@ -45,11 +46,43 @@ module Fluent::Plugin
       def detached?
         @detached
       end
+
+      def rotate_wait?
+        @rotate_wait == true
+      end
+
+      def rotate_wait=(value)
+        @rotate_wait = value
+      end
+
+      def shutting_down?
+        !@shutdown_start_time.nil?
+      end
       attr_reader :pe
       attr_reader :file_feed
       attr_accessor :unwatched  # This is used for removing position entry from PositionFile
       attr_reader :watchers
       attr_accessor :group_watcher
+
+      def read_bytes_limit_state
+        @read_bytes_limit_state ||= IOHandler::ReadBytesLimitState.new
+      end
+
+      def read_bytes_limit_state=(state)
+        @read_bytes_limit_state&.delete_watcher(self)
+        @read_bytes_limit_state = state
+        @read_bytes_limit_state.add_watcher(self)
+      end
+
+      def reset_read_bytes_limit_state!
+        @reset_read_bytes_limit_state = true
+      end
+
+      def consume_read_bytes_limit_state_reset
+        reset = @reset_read_bytes_limit_state
+        @reset_read_bytes_limit_state = false
+        reset
+      end
 
       def tag
         @parsed_tag ||= @path.tr('/', '.').squeeze('.').gsub(/^\./, '')
@@ -85,9 +118,14 @@ module Fluent::Plugin
       def force_close
         @close_pending = false
         if @io_handler
-          @io_handler.close
+          if @io_handler.respond_to?(:discard)
+            @io_handler.discard
+          else
+            @io_handler.close
+          end
           @io_handler = nil
         end
+        @read_bytes_limit_state&.delete_watcher(self)
       end
 
       def defer_close
@@ -108,6 +146,10 @@ module Fluent::Plugin
 
       def drained?
         @io_handler.nil? || @io_handler.drained?
+      end
+
+      def work_left?
+        !@io_handler.nil? && @io_handler.work_left?
       end
 
       def pending?
@@ -136,7 +178,7 @@ module Fluent::Plugin
 
         should_notify = @io_handler.complete_async(success)
         if @detached
-          read_more if resume && (should_notify || success)
+          read_more if resume && (should_notify || success) && !@io_handler.final_shutdown_read_timed_out?
           close_if_ready
         else
           on_notify if resume && should_notify
@@ -210,7 +252,12 @@ module Fluent::Plugin
             inode = stat.ino
             if inode == @pe.read_inode # truncated
               @pe.update_pos(0)
-              @io_handler.close
+              reset_read_bytes_limit_state!
+              if @io_handler.respond_to?(:discard)
+                @io_handler.discard
+              else
+                @io_handler.close
+              end
             elsif !@io_handler.opened? # There is no previous file. Reuse TailWatcher
               @pe.update(inode, 0)
             else # file is rotated and new file found
@@ -244,7 +291,15 @@ module Fluent::Plugin
             end
           else
             @log.info "detected rotation of #{@path}"
+            previous_io_handler = @io_handler
             @io_handler = io_handler
+            if previous_io_handler != @io_handler
+              if previous_io_handler.respond_to?(:discard)
+                previous_io_handler.discard
+              else
+                previous_io_handler.close
+              end
+            end
           end
           @metrics.rotated.inc
         end
