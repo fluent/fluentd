@@ -39,6 +39,17 @@ class UnusedPortTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case "unused_port_udp" do
+    test "skips a port held on the loopback address" do
+      held = UDPSocket.new(::Socket::AF_INET)
+      held.bind("127.0.0.1", 0)
+      port = held.addr[1]
+      assert_nil(unused_port_udp(port_list: [port]))
+    ensure
+      held&.close
+    end
+  end
+
   sub_test_case "when candidate ports fail the checks" do
     teardown do
       [:port_bindable_udp?, :port_bindable_tcp?].each do |name|
