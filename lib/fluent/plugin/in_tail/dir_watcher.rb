@@ -169,110 +169,6 @@ module Fluent::Plugin
         reject_symlinks(paths)
       end
 
-      # Dir.pwd fails after the current directory is removed, but a relative
-      # path like `../logs' still works from it.
-      def current_dir
-        Dir.pwd.b
-      rescue SystemCallError
-        nil
-      end
-
-      # The number of the components at the end of the path where a link is not followed.
-      def link_check_size(path)
-        @link_check_sizes.fetch(path) { normalized_path_parts(path)[1].size }
-      end
-
-      def warn_refused_link(path)
-        return if @refused_symlinks.key?(path)
-
-        log.warn "#{path} is a symbolic link, or is in a directory which is a symbolic link. It is excluded because follow_symlinks is false."
-      end
-
-      # A path which became a link is taken as removed, so that its watcher does
-      # not take the inode of the file which the link points to.
-      def stat_without_symlinks(path)
-        if symlink_in_descendant_path?(path, link_check_size(path))
-          # A refresh may not list the path again, for example with `**'.
-          warn_refused_link(path)
-          @refused_symlinks[path] = true
-          return nil
-        end
-
-        # Warn again if the path becomes a link again.
-        @refused_symlinks.delete(path)
-        Fluent::FileWrapper.stat(path)
-      end
-
-      # A path can become a link after it was found, so it is checked here
-      # again. A component can also change between this check and the open, so
-      # the opened file is checked too.
-      def open_without_symlinks(path)
-        size = link_check_size(path)
-        raise SymlinkRefusedError, path if symlink_in_descendant_path?(path, size)
-
-        io = if defined?(File::NOFOLLOW) && !Fluent.windows?
-               begin
-                 File.open(path, File::RDONLY | File::NOFOLLOW)
-               rescue *NOFOLLOW_ERRORS
-                 raise SymlinkRefusedError, path
-               end
-             else
-               Fluent::FileWrapper.open(path)
-             end
-        verified = false
-        begin
-          raise SymlinkRefusedError, path unless opened_without_symlinks?(io, path, size)
-          verified = true
-          io
-        ensure
-          io.close unless verified
-        end
-      end
-
-      def opened_without_symlinks?(io, path, size)
-        opened_path = path_of_opened_file(io)
-        root, components = normalized_path_parts(path)
-        depth = [components.size - size, 0].max
-        leading_dir = real_leading_dir(root, components.first(depth)) if opened_path
-        if leading_dir
-          # The system gives the path of the file without links. So it must be
-          # the path with only its leading directories resolved.
-          expected = File.expand_path(File.join(leading_dir, *components.drop(depth)))
-          # O_NOFOLLOW has checked the file itself, and the file may be renamed
-          # by a rotation after the open. So compare only the directories.
-          File.dirname(opened_path).b == File.dirname(expected).b
-        else
-          # This is not complete: a directory can be a link only at the time of the open.
-          !symlink_in_descendant_path?(path, size) && same_file?(io, path)
-        end
-      end
-
-      def real_leading_dir(root, components)
-        File.realpath(File.join(root, *components))
-      rescue Errno::ENOENT
-        # File.realpath needs the current directory, which may be removed.
-        nil
-      end
-
-      # FreeBSD gives EMLINK and NetBSD gives EFTYPE for a link with O_NOFOLLOW.
-      NOFOLLOW_ERRORS = [Errno::ELOOP, Errno::EMLINK, Errno::EFTYPE].freeze
-
-      def path_of_opened_file(io)
-        File.readlink("/proc/self/fd/#{io.fileno}") if Fluent.linux?
-      rescue SystemCallError
-        nil
-      end
-
-      def same_file?(io, path)
-        if Fluent.windows?
-          Fluent::FileWrapper.stat(path).ino == io.ino
-        else
-          opened = io.stat
-          named = File.lstat(path)
-          opened.dev == named.dev && opened.ino == named.ino
-        end
-      end
-
       def expand_paths
         # filter out non existing files, so in case pattern is without '*' we don't do unnecessary work
         hash = {}
@@ -935,6 +831,110 @@ module Fluent::Plugin
         # Keep the order, because with follow_inodes #expand_paths takes the
         # last path for an inode.
         paths.reject { |path| refused.key?(path) || removed.key?(path) || unchecked.key?(path) }
+      end
+
+      # Dir.pwd fails after the current directory is removed, but a relative
+      # path like `../logs' still works from it.
+      def current_dir
+        Dir.pwd.b
+      rescue SystemCallError
+        nil
+      end
+
+      # The number of the components at the end of the path where a link is not followed.
+      def link_check_size(path)
+        @link_check_sizes.fetch(path) { normalized_path_parts(path)[1].size }
+      end
+
+      def warn_refused_link(path)
+        return if @refused_symlinks.key?(path)
+
+        log.warn "#{path} is a symbolic link, or is in a directory which is a symbolic link. It is excluded because follow_symlinks is false."
+      end
+
+      # A path which became a link is taken as removed, so that its watcher does
+      # not take the inode of the file which the link points to.
+      def stat_without_symlinks(path)
+        if symlink_in_descendant_path?(path, link_check_size(path))
+          # A refresh may not list the path again, for example with `**'.
+          warn_refused_link(path)
+          @refused_symlinks[path] = true
+          return nil
+        end
+
+        # Warn again if the path becomes a link again.
+        @refused_symlinks.delete(path)
+        Fluent::FileWrapper.stat(path)
+      end
+
+      # A path can become a link after it was found, so it is checked here
+      # again. A component can also change between this check and the open, so
+      # the opened file is checked too.
+      def open_without_symlinks(path)
+        size = link_check_size(path)
+        raise SymlinkRefusedError, path if symlink_in_descendant_path?(path, size)
+
+        io = if defined?(File::NOFOLLOW) && !Fluent.windows?
+               begin
+                 File.open(path, File::RDONLY | File::NOFOLLOW)
+               rescue *NOFOLLOW_ERRORS
+                 raise SymlinkRefusedError, path
+               end
+             else
+               Fluent::FileWrapper.open(path)
+             end
+        verified = false
+        begin
+          raise SymlinkRefusedError, path unless opened_without_symlinks?(io, path, size)
+          verified = true
+          io
+        ensure
+          io.close unless verified
+        end
+      end
+
+      def opened_without_symlinks?(io, path, size)
+        opened_path = path_of_opened_file(io)
+        root, components = normalized_path_parts(path)
+        depth = [components.size - size, 0].max
+        leading_dir = real_leading_dir(root, components.first(depth)) if opened_path
+        if leading_dir
+          # The system gives the path of the file without links. So it must be
+          # the path with only its leading directories resolved.
+          expected = File.expand_path(File.join(leading_dir, *components.drop(depth)))
+          # O_NOFOLLOW has checked the file itself, and the file may be renamed
+          # by a rotation after the open. So compare only the directories.
+          File.dirname(opened_path).b == File.dirname(expected).b
+        else
+          # This is not complete: a directory can be a link only at the time of the open.
+          !symlink_in_descendant_path?(path, size) && same_file?(io, path)
+        end
+      end
+
+      def real_leading_dir(root, components)
+        File.realpath(File.join(root, *components))
+      rescue Errno::ENOENT
+        # File.realpath needs the current directory, which may be removed.
+        nil
+      end
+
+      # FreeBSD gives EMLINK and NetBSD gives EFTYPE for a link with O_NOFOLLOW.
+      NOFOLLOW_ERRORS = [Errno::ELOOP, Errno::EMLINK, Errno::EFTYPE].freeze
+
+      def path_of_opened_file(io)
+        File.readlink("/proc/self/fd/#{io.fileno}") if Fluent.linux?
+      rescue SystemCallError
+        nil
+      end
+
+      def same_file?(io, path)
+        if Fluent.windows?
+          Fluent::FileWrapper.stat(path).ino == io.ino
+        else
+          opened = io.stat
+          named = File.lstat(path)
+          opened.dev == named.dev && opened.ino == named.ino
+        end
       end
     end
   end

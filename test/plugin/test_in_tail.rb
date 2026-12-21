@@ -5036,7 +5036,7 @@ class TailInputTest < Test::Unit::TestCase
         assert_equal ["../watched/app/app.log"], plugin.expand_paths.keys
         FileUtils.rm_r("../watched/app")
         File.symlink(other_dir, "../watched/app")
-        assert_raise(Fluent::Plugin::TailInput::SymlinkRefusedError) { plugin.open_without_symlinks("../watched/app/app.log") }
+        assert_raise(Fluent::Plugin::TailInput::SymlinkRefusedError) { plugin.send(:open_without_symlinks, "../watched/app/app.log") }
       end
     end
 
@@ -5046,10 +5046,10 @@ class TailInputTest < Test::Unit::TestCase
       2.times do
         File.unlink("#{@watched}/app.log")
         symlink("#{@other_dir}/other.log", "#{@watched}/app.log")
-        assert_nil d.instance.stat_without_symlinks("#{@watched}/app.log")
+        assert_nil d.instance.send(:stat_without_symlinks, "#{@watched}/app.log")
         File.unlink("#{@watched}/app.log")
         File.binwrite("#{@watched}/app.log", "app\n")
-        assert_not_nil d.instance.stat_without_symlinks("#{@watched}/app.log")
+        assert_not_nil d.instance.send(:stat_without_symlinks, "#{@watched}/app.log")
       end
       assert_equal 2, refused_logs(d).size
     end
@@ -5061,7 +5061,7 @@ class TailInputTest < Test::Unit::TestCase
         2.times do
           File.unlink("#{@watched}/app.log")
           symlink("#{@other_dir}/other.log", "#{@watched}/app.log")
-          assert_nil d.instance.stat_without_symlinks("#{@watched}/app.log")
+          assert_nil d.instance.send(:stat_without_symlinks, "#{@watched}/app.log")
           File.unlink("#{@watched}/app.log")
           File.binwrite("#{@watched}/app.log", "app\n")
           d.instance.refresh_watchers
@@ -5084,7 +5084,7 @@ class TailInputTest < Test::Unit::TestCase
         FileUtils.mkdir_p("#{@watched}/app")
         File.binwrite("#{@watched}/app/app.log", "app 1\n")
 
-        io = plugin.open_without_symlinks("#{@watched}/app/app.log")
+        io = plugin.send(:open_without_symlinks, "#{@watched}/app/app.log")
         assert_equal "app 1\n", io.read
       ensure
         io&.close
@@ -5098,7 +5098,7 @@ class TailInputTest < Test::Unit::TestCase
         plugin = self.plugin
         flexstub(plugin).should_receive(:path_of_opened_file).and_return("#{File.realpath("#{@watched}/app")}/app.log.1")
 
-        io = plugin.open_without_symlinks("#{@watched}/app/app.log")
+        io = plugin.send(:open_without_symlinks, "#{@watched}/app/app.log")
         assert_equal "app 1\n", io.read
       ensure
         io&.close
@@ -5108,15 +5108,15 @@ class TailInputTest < Test::Unit::TestCase
         FileUtils.mkdir_p("#{@watched}/app")
         symlink("#{@other_dir}/other.log", "#{@watched}/app/link.log")
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/link.log") }
+        assert_raise(refused_error) { plugin.send(:open_without_symlinks, "#{@watched}/app/link.log") }
       end
 
       test "does not open a file in a directory link below the leading directories" do
         symlink(@other_dir, "#{@watched}/linkdir")
         symlink(@watched, "#{@tmp_dir}/alias")
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/linkdir/other.log") }
-        assert_raise(refused_error) { plugin("#{@tmp_dir}/alias/*/*.log").open_without_symlinks("#{@tmp_dir}/alias/linkdir/other.log") }
+        assert_raise(refused_error) { plugin.send(:open_without_symlinks, "#{@watched}/linkdir/other.log") }
+        assert_raise(refused_error) { plugin("#{@tmp_dir}/alias/*/*.log").send(:open_without_symlinks, "#{@tmp_dir}/alias/linkdir/other.log") }
       end
 
       test "does not open a link at the file when the link is made after the check" do
@@ -5128,7 +5128,7 @@ class TailInputTest < Test::Unit::TestCase
         flexstub(plugin).should_receive(:symlink_in_descendant_path?).and_return(false)
         flexstub(plugin).should_receive(:opened_without_symlinks?).and_return(true)
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/link.log") }
+        assert_raise(refused_error) { plugin.send(:open_without_symlinks, "#{@watched}/app/link.log") }
       end
 
       test "does not open a file in a directory link when the link is made after the check" do
@@ -5138,7 +5138,7 @@ class TailInputTest < Test::Unit::TestCase
         flexstub(plugin).should_receive(:same_file?).and_return(true)
         omit "Only Linux tells the path of an opened file" unless Fluent.linux?
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/linkdir/other.log") }
+        assert_raise(refused_error) { plugin.send(:open_without_symlinks, "#{@watched}/linkdir/other.log") }
       end
 
       data(
@@ -5153,7 +5153,7 @@ class TailInputTest < Test::Unit::TestCase
         flexstub(plugin).should_receive(:symlink_in_descendant_path?).and_return(*linked)
         flexstub(plugin).should_receive(:same_file?).and_return(same)
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/app.log") }
+        assert_raise(refused_error) { plugin.send(:open_without_symlinks, "#{@watched}/app/app.log") }
       end
 
       test "closes the opened file when the check refuses it" do
@@ -5163,7 +5163,7 @@ class TailInputTest < Test::Unit::TestCase
         opened = nil
         flexstub(plugin).should_receive(:opened_without_symlinks?).and_return { |io, *| opened = io; false }
 
-        assert_raise(refused_error) { plugin.open_without_symlinks("#{@watched}/app/app.log") }
+        assert_raise(refused_error) { plugin.send(:open_without_symlinks, "#{@watched}/app/app.log") }
         assert_true opened.closed?
       end
 
@@ -5173,7 +5173,7 @@ class TailInputTest < Test::Unit::TestCase
         plugin = self.plugin
         flexstub(File).should_receive(:lstat).and_raise(Errno::EACCES)
 
-        assert_raise(Errno::EACCES) { plugin.open_without_symlinks("#{@watched}/app/app.log") }
+        assert_raise(Errno::EACCES) { plugin.send(:open_without_symlinks, "#{@watched}/app/app.log") }
       end
 
       test "opens a file in a directory which is written in path and is a link" do
@@ -5181,7 +5181,7 @@ class TailInputTest < Test::Unit::TestCase
         symlink(@watched, "#{@tmp_dir}/alias")
 
         plugin = plugin("#{@tmp_dir}/alias/*.log")
-        io = plugin.open_without_symlinks("#{@tmp_dir}/alias/app.log")
+        io = plugin.send(:open_without_symlinks, "#{@tmp_dir}/alias/app.log")
         assert_equal "app 1\n", io.read
       ensure
         io&.close
