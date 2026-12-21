@@ -891,7 +891,7 @@ EOL
       waitings = instance.ack_handler.instance_variable_get(:@ack_waitings)
       waitings.each { |waiting| waiting.expired_time = Float::INFINITY }
 
-      instance.__send__(:ack_check, 0)
+      instance.__send__(:ack_check, 1)
 
       assert_empty instance.buffer.dequeued
       assert_empty instance.buffer.queue
