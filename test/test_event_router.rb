@@ -345,6 +345,37 @@ class EventRouterTest < ::Test::Unit::TestCase
       end
     end
 
+    sub_test_case 'caller scoped router' do
+      test 'attributes emit methods to their own caller' do
+        event_router.add_rule('test', output)
+        input_a_sizes = []
+        input_b_sizes = []
+        router_a = event_router.with_caller_plugin_id('input_a')
+        router_b = event_router.with_caller_plugin_id('input_b')
+        event_router.add_metric_callbacks('input_a', ->(es) { input_a_sizes << es.size })
+        event_router.add_metric_callbacks('input_b', ->(es) { input_b_sizes << es.size })
+
+        router_b.emit('test', Engine.now, 'message' => 'b')
+        router_a.emit_array('test', [[Engine.now, {'message' => 'a'}]])
+
+        assert_equal [1], input_a_sizes
+        assert_equal [1], input_b_sizes
+      end
+
+      test 'returns itself when scoped to the same caller again' do
+        router = event_router.with_caller_plugin_id('input')
+
+        assert_same router, router.with_caller_plugin_id('input')
+      end
+
+      test 'keeps non-emit router methods' do
+        event_router.add_rule('test', output)
+        router = event_router.with_caller_plugin_id('input')
+
+        assert_equal output, router.match('test')
+      end
+    end
+
     sub_test_case 'emit_without_input_metrics' do
       test 'routes the record without calling the input metrics callback' do
         event_router.add_rule('test', output)
