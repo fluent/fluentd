@@ -3414,9 +3414,9 @@ class TailInputTest < Test::Unit::TestCase
       File.binwrite("#{@watched}/app.log", "app\n")
       d = create_driver(tail_config("#{@watched}/*.log", "follow_symlinks" => "false"), false)
       plugin = d.instance
-      check = plugin.method(:symlink_below?)
+      check = plugin.method(:symlink_in_descendant_path?)
       # The file is removed just before the check, and a link takes its place just after it.
-      flexstub(plugin).should_receive(:symlink_below?).and_return { |path, depth|
+      flexstub(plugin).should_receive(:symlink_in_descendant_path?).and_return { |path, depth|
         File.unlink(path)
         begin
           check.call(path, depth)
@@ -3433,7 +3433,7 @@ class TailInputTest < Test::Unit::TestCase
     test "warns once about a path which can't be checked for another reason than its removal" do
       File.binwrite("#{@watched}/app.log", "app\n")
       d = create_driver(tail_config("#{@watched}/*.log", "follow_symlinks" => "false"), false)
-      flexstub(d.instance).should_receive(:symlink_below?).and_raise(Errno::EACCES)
+      flexstub(d.instance).should_receive(:symlink_in_descendant_path?).and_raise(Errno::EACCES)
 
       2.times { assert_equal [], d.instance.expand_paths.values.map(&:path) }
       assert_equal 1, d.logs.grep(/can't be checked for a symbolic link/).size

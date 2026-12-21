@@ -137,7 +137,7 @@ module Fluent::Plugin
             # Count also a file which limit_recently_modified leaves out now, so
             # that its mtime does not change the decision of another path.
             (glob && @paths.size > 1 ? matched : found).each { |file|
-              key = keys[file] ||= link_check_parts(file)
+              key = keys[file] ||= normalized_path_parts(file)
               # Braces can make a path from the root out of a pattern which does
               # not start there. The current directory is not one of its directories.
               file_depth = rooted_path?(file) && !rooted_path?(configured) ? 0 : depth
@@ -158,85 +158,6 @@ module Fluent::Plugin
         return paths if @follow_symlinks
 
         reject_symlinks(paths, keys.transform_values { |key| depths[key] })
-      end
-
-      # On Windows, `/dir' without a drive starts from the root of the current
-      # drive, as in #dir_path_parts.
-      def rooted_path?(path)
-        path.start_with?("/") || File.absolute_path?(path)
-      end
-
-      # The number of the leading directories of a path of the configuration:
-      # the ones before its first wildcard and its first time format. A link
-      # is followed there.
-      def leading_dir_depth(configured, expanded, glob)
-        written = link_check_parts(File.dirname(configured))[1]
-        current = link_check_parts(File.dirname(expanded))[1]
-        current.each_index.find { |index|
-          written[index] != current[index] || (glob && WILDCARD_CHARS.match?(current[index]))
-        } || current.size
-      end
-
-      # The root directory and the components of a path, like #dir_path_parts,
-      # without `.' and empty components, so that `*.log', `./*.log' and
-      # `dir//*.log' are counted in the same way as the paths which they find.
-      def link_check_parts(path)
-        if Fluent.windows?
-          root, components = dir_path_parts(path.valid_encoding? ? path : path.b)
-        else
-          # The supervisor starts a worker with -Eascii-8bit, so a configured path
-          # and Dir.pwd can have different encodings. Use the bytes.
-          path = path.b
-          root, components = begin
-                               dir_path_parts(path.start_with?("/") ? path : File.join(Dir.pwd.b, path))
-                             rescue SystemCallError
-                               # Dir.pwd fails after the current directory is removed,
-                               # but a relative path like `../logs' still works from it.
-                               [".", path_components(path)]
-                             end
-        end
-        [root, components.reject { |component| component == '.' || component.empty? }]
-      end
-
-      def symlink_below?(path, depth)
-        current, components = link_check_parts(path)
-        components.each_with_index.any? { |component, index|
-          current = File.join(current, component)
-          index >= depth && File.lstat(current).symlink?
-        }
-      end
-
-      def reject_symlinks(paths, depths)
-        refused = {}
-        removed = {}
-        unchecked = {}
-        # A path comes once for each path of the configuration which finds it.
-        paths.uniq.each { |path|
-          # A path which can't be checked can become a link after this check, so
-          # it is left out until a later refresh can check it.
-          begin
-            next unless symlink_below?(path, depths.fetch(path))
-          rescue Errno::ENOENT, Errno::ENOTDIR
-            removed[path] = true
-            next
-          rescue SystemCallError => e
-            unless @unchecked_paths.key?(path)
-              log.warn "#{path} can't be checked for a symbolic link. It is excluded because follow_symlinks is false.", error: e.to_s
-            end
-            unchecked[path] = true
-            next
-          end
-
-          unless @refused_symlinks.key?(path)
-            log.warn "#{path} is a symbolic link, or is in a directory which is a symbolic link. It is excluded because follow_symlinks is false."
-          end
-          refused[path] = true
-        }
-        @refused_symlinks = refused
-        @unchecked_paths = unchecked
-        # Keep the order, because with follow_inodes #expand_paths takes the
-        # last path for an inode.
-        paths.reject { |path| refused.key?(path) || removed.key?(path) || unchecked.key?(path) }
       end
 
       def expand_paths
@@ -814,6 +735,87 @@ module Fluent::Plugin
         # The directory may have been removed. #update_dir_watchers will drop it
         # from the watched list at the next refresh.
         request_refresh_watchers("change of #{dir}", delay: DIR_WATCH_DEBOUNCE_INTERVAL)
+      end
+
+      private
+
+      # On Windows, `/dir' without a drive starts from the root of the current
+      # drive, as in #dir_path_parts.
+      def rooted_path?(path)
+        path.start_with?("/") || File.absolute_path?(path)
+      end
+
+      # The number of the leading directories of a path of the configuration:
+      # the ones before its first wildcard and its first time format. A link
+      # is followed there.
+      def leading_dir_depth(configured, expanded, glob)
+        written = normalized_path_parts(File.dirname(configured))[1]
+        current = normalized_path_parts(File.dirname(expanded))[1]
+        current.each_index.find { |index|
+          written[index] != current[index] || (glob && WILDCARD_CHARS.match?(current[index]))
+        } || current.size
+      end
+
+      # The root directory and the components of a path, like #dir_path_parts,
+      # without `.' and empty components, so that `*.log', `./*.log' and
+      # `dir//*.log' are counted in the same way as the paths which they find.
+      def normalized_path_parts(path)
+        if Fluent.windows?
+          root, components = dir_path_parts(path.valid_encoding? ? path : path.b)
+        else
+          # The supervisor starts a worker with -Eascii-8bit, so a configured path
+          # and Dir.pwd can have different encodings. Use the bytes.
+          path = path.b
+          root, components = begin
+                               dir_path_parts(path.start_with?("/") ? path : File.join(Dir.pwd.b, path))
+                             rescue SystemCallError
+                               # Dir.pwd fails after the current directory is removed,
+                               # but a relative path like `../logs' still works from it.
+                               [".", path_components(path)]
+                             end
+        end
+        [root, components.reject { |component| component == '.' || component.empty? }]
+      end
+
+      def symlink_in_descendant_path?(path, depth)
+        current, components = normalized_path_parts(path)
+        components.each_with_index.any? { |component, index|
+          current = File.join(current, component)
+          index >= depth && File.lstat(current).symlink?
+        }
+      end
+
+      def reject_symlinks(paths, depths)
+        refused = {}
+        removed = {}
+        unchecked = {}
+        # A path comes once for each path of the configuration which finds it.
+        paths.uniq.each { |path|
+          # A path which can't be checked can become a link after this check, so
+          # it is left out until a later refresh can check it.
+          begin
+            next unless symlink_in_descendant_path?(path, depths.fetch(path))
+          rescue Errno::ENOENT, Errno::ENOTDIR
+            removed[path] = true
+            next
+          rescue SystemCallError => e
+            unless @unchecked_paths.key?(path)
+              log.warn "#{path} can't be checked for a symbolic link. It is excluded because follow_symlinks is false.", error: e.to_s
+            end
+            unchecked[path] = true
+            next
+          end
+
+          unless @refused_symlinks.key?(path)
+            log.warn "#{path} is a symbolic link, or is in a directory which is a symbolic link. It is excluded because follow_symlinks is false."
+          end
+          refused[path] = true
+        }
+        @refused_symlinks = refused
+        @unchecked_paths = unchecked
+        # Keep the order, because with follow_inodes #expand_paths takes the
+        # last path for an inode.
+        paths.reject { |path| refused.key?(path) || removed.key?(path) || unchecked.key?(path) }
       end
     end
   end
