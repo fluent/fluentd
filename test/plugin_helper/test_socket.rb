@@ -89,7 +89,7 @@ class SocketHelperTest < Test::Unit::TestCase
     end
   end
 
-  def create_ip_san_certificate(ip_address)
+  def create_san_certificate(subject_alt_name)
     key = OpenSSL::PKey::RSA.new(2048)
     cert = OpenSSL::X509::Certificate.new
     cert.version = 2
@@ -103,7 +103,7 @@ class SocketHelperTest < Test::Unit::TestCase
     extension_factory = OpenSSL::X509::ExtensionFactory.new
     extension_factory.subject_certificate = cert
     extension_factory.issuer_certificate = cert
-    cert.add_extension(extension_factory.create_extension('subjectAltName', "IP:#{ip_address}"))
+    cert.add_extension(extension_factory.create_extension('subjectAltName', subject_alt_name))
     cert.sign(key, OpenSSL::Digest::SHA256.new)
 
     [cert, key]
@@ -116,8 +116,8 @@ class SocketHelperTest < Test::Unit::TestCase
     file
   end
 
-  def with_ip_san_certificate(ip_address)
-    cert, key = create_ip_san_certificate(ip_address)
+  def with_san_certificate(subject_alt_name)
+    cert, key = create_san_certificate(subject_alt_name)
     cert_file = write_tempfile(cert.to_pem)
     private_key_file = write_tempfile(key.to_pem)
 
@@ -127,6 +127,10 @@ class SocketHelperTest < Test::Unit::TestCase
       cert_file.close!
       private_key_file.close!
     end
+  end
+
+  def with_ip_san_certificate(ip_address, &block)
+    with_san_certificate("IP:#{ip_address}", &block)
   end
 
   test 'with self-signed cert/key pair' do
@@ -184,6 +188,17 @@ class SocketHelperTest < Test::Unit::TestCase
 
   test 'with mismatched IP address subjectAltName' do
     with_ip_san_certificate('127.0.0.2') do |cert_path, private_key_path|
+      EchoTLSServer.new(@port, cert_path: cert_path, private_key_path: private_key_path).start do
+        error = assert_raise(OpenSSL::SSL::SSLError) do
+          SocketHelperTestPlugin.new.socket_create_tls('127.0.0.1', @port, cert_paths: [cert_path])
+        end
+        assert_match(/"127\.0\.0\.1" does not match the server certificate/, error.message)
+      end
+    end
+  end
+
+  test 'with IP address in DNS subjectAltName' do
+    with_san_certificate('DNS:127.0.0.1') do |cert_path, private_key_path|
       EchoTLSServer.new(@port, cert_path: cert_path, private_key_path: private_key_path).start do
         error = assert_raise(OpenSSL::SSL::SSLError) do
           SocketHelperTestPlugin.new.socket_create_tls('127.0.0.1', @port, cert_paths: [cert_path])
