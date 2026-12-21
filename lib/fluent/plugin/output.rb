@@ -1478,12 +1478,11 @@ module Fluent
       end
 
       def handle_limit_reached(error)
-        if error
-          records = @buffer.queued_records
-          msg = "Hit limit for retries. dropping all chunks in the buffer queue."
-          log.error msg, retry_times: @retry.steps, records: records, error: error
-          log.error_backtrace error.backtrace
-        end
+        msg = "Hit limit for retries. dropping all chunks in the buffer queue."
+        params = { retry_times: @retry.steps, records: @buffer.queued_records }
+        params[:error] = error if error
+        log.error msg, **params
+        log.error_backtrace error.backtrace if error
         @buffer.clear_queue!
         log.debug "buffer queue cleared"
         @retry = nil
