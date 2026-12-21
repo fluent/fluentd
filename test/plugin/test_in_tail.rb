@@ -1187,7 +1187,6 @@ class TailInputTest < Test::Unit::TestCase
         begin
           d.run(timeout: 10) do
             wait_for_rotation_test_events(d, "a", 1)
-            patch_open = true
             FileUtils.mv(path, "#{path}.1")
             write_rotation_test_lines(path, "b", 1)
 
