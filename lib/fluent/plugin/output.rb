@@ -1118,11 +1118,19 @@ module Fluent
       def handle_stream_with_custom_format(tag, es, enqueue: false)
         meta_and_data = Hash.new { |h, k| h[k] = [] }
         records = 0
+        # Without chunk keys taken from records, events in the same second have the same metadata.
+        # Reuse it to skip #metadata and the hash lookup, which are costly on every event.
+        reuse_meta = @chunk_keys&.empty?
+        meta = data = time_int = nil
         es.each(unpacker: Fluent::MessagePackFactory.thread_local_msgpack_unpacker) do |time, record|
-          meta = metadata(tag, time, record)
+          unless reuse_meta && meta && time.to_i == time_int
+            meta = metadata(tag, time, record)
+            time_int = time.to_i if reuse_meta
+            data = nil
+          end
           res = format(tag, time, record)
           if res
-            meta_and_data[meta] << res
+            (data ||= meta_and_data[meta]) << res
             records += 1
           end
         end
