@@ -827,8 +827,25 @@ module Fluent
                      # For existing plugins. Old plugin passes Chunk.metadata instead of Chunk
                      chunk
                    end
-        if metadata.empty?
-          str.sub(CHUNK_ID_PLACEHOLDER_PATTERN) {
+        empty_metadata = metadata.empty?
+        rvalue = str
+        # Format the raw template before expanding the other placeholders.
+        if @chunk_key_time && (chunk_passed || !empty_metadata)
+          timekey = metadata.timekey
+          if chunk_passed && timekey.nil?
+            timekey = chunk.assumed_timekey if @as_secondary && chunk.respond_to?(:assumed_timekey)
+
+            # Restored chunks can predate the time chunk key.
+            timekey_owner = @as_secondary ? @primary_instance : self
+            timekey ||= timekey_owner.calculate_timekey(chunk.created_at)
+          end
+
+          @output_time_formatter_cache[str] ||= Fluent::Timezone.formatter(@timekey_zone, str)
+          rvalue = @output_time_formatter_cache[str].call(timekey)
+        end
+
+        if empty_metadata
+          rvalue.sub(CHUNK_ID_PLACEHOLDER_PATTERN) {
             if chunk_passed
               dump_unique_id_hex(chunk.unique_id)
             else
@@ -836,12 +853,6 @@ module Fluent
             end
           }
         else
-          rvalue = str.dup
-          # strftime formatting
-          if @chunk_key_time # this section MUST be earlier than rest to use raw 'str'
-            @output_time_formatter_cache[str] ||= Fluent::Timezone.formatter(@timekey_zone, str)
-            rvalue = @output_time_formatter_cache[str].call(metadata.timekey)
-          end
           # ${tag}, ${tag[0]}, ${tag[1]}, ... , ${tag[-2]}, ${tag[-1]}
           if @chunk_key_tag
             if str.include?('${tag}')
@@ -1544,7 +1555,11 @@ module Fluent
                 timekey_unit = @buffer_config.timekey
                 timekey_wait = @buffer_config.timekey_wait
                 current_timekey = now_int - now_int % timekey_unit
-                @buffer.enqueue_all{ |metadata, chunk| metadata.timekey < current_timekey && metadata.timekey + timekey_unit + timekey_wait <= now_int }
+                @buffer.enqueue_all do |metadata, _chunk|
+                  timekey = metadata.timekey
+                  # Restored file chunks can predate the addition of a time chunk key.
+                  timekey.nil? || (timekey < current_timekey && timekey + timekey_unit + timekey_wait <= now_int)
+                end
               end
             rescue => e
               raise if @under_plugin_development
