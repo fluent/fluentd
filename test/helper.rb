@@ -161,7 +161,9 @@ def unused_port_udp(num = 1, port_list: [], bind: "0.0.0.0")
   loop do
     port = use_random_port ? rand(PORT_RANGE_AVAILABLE) : port_list[i]
     u = UDPSocket.new(family)
-    if (u.bind(bind, port) rescue nil)
+    # On Windows, a bind to the wildcard address succeeds even when another socket, such as
+    # an OS service, holds the port on the loopback address. So check the loopback address first.
+    if (bind != "0.0.0.0" || port_bindable_udp?(port)) && (u.bind(bind, port) rescue nil)
       ports << port
       sockets << u
     else
