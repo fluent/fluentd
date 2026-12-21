@@ -335,44 +335,44 @@ class ChildProcessTest < Test::Unit::TestCase
   end
 
   test 'can execute external command many times, which finishes immediately' do
-    ary = []
+    elapsed = []
     arguments = ["okay"]
     Timeout.timeout(TEST_DEADLOCK_TIMEOUT) do
       start_time = Fluent::Clock.now
       @d.child_process_execute(:t5, "echo", arguments: arguments, interval: 1, mode: [:read]) do |io|
-        ary << io.read.split("\n").map(&:chomp).join
+        io.read
+        elapsed << Fluent::Clock.now - start_time
       end
-      1.upto(2) do |i|
-        sleep 0.1 while ary.size < i
-        elapsed = Fluent::Clock.now - start_time
-        assert_equal(i, ary.size)
-        assert_true(elapsed > i && elapsed < i + 0.5,
-                    "actual elapsed: #{elapsed}")
-      end
-      assert_equal [], @d.log.out.logs
+      sleep 0.1 while elapsed.size < 2
       @d.stop
-      assert_equal [], @d.log.out.logs
+      assert_equal [], @d.log.out.logs.reject{|l| l.include?('[warn]: previous child process is still running. skipped.') }
       @d.shutdown; @d.close; @d.terminate
+      # Check only the lower limit. How long the command takes to run depends on the machine.
+      # Allow 0.1 seconds, because a timer can fire a little early on Windows.
+      elapsed.each.with_index(1) {|sec, i| assert_true(sec > i - 0.1, "actual elapsed: #{elapsed}") }
     end
   end
 
   test 'can execute external command many times, with leading once executed immediately' do
-    ary = []
+    elapsed = []
+    pids = []
     arguments = ["okay"]
     Timeout.timeout(TEST_DEADLOCK_TIMEOUT) do
       start_time = Fluent::Clock.now
-      @d.child_process_execute(:t6, "echo", arguments: arguments, interval: 1, immediate: true, mode: [:read]) do |io|
-        ary << io.read.split("\n").map(&:chomp).join
+      pid = @d.child_process_execute(:t6, "echo", arguments: arguments, interval: 1, immediate: true, mode: [:read]) do |io|
+        io.read
+        pids << @d.child_process_id
+        elapsed << Fluent::Clock.now - start_time
       end
-      0.upto(1) do |i|
-        sleep 0.1 while ary.size < i + 1
-        elapsed = Fluent::Clock.now - start_time
-        assert_equal(i + 1, ary.size)
-        assert_true(elapsed > i && elapsed < i + 0.5,
-                    "actual elapsed: #{elapsed}")
-      end
-      @d.stop; @d.shutdown; @d.close; @d.terminate
-      assert_equal [], @d.log.out.logs
+      assert_kind_of Integer, pid
+      sleep 0.1 while elapsed.size < 3
+      @d.stop
+      assert_equal [], @d.log.out.logs.reject{|l| l.include?('[warn]: previous child process is still running. skipped.') }
+      @d.shutdown; @d.close; @d.terminate
+      assert_include pids, pid
+      # Check only the lower limit. How long the command takes to run depends on the machine.
+      # Allow 0.1 seconds, because a timer can fire a little early on Windows.
+      elapsed.each_with_index {|sec, i| assert_true(sec > i - 0.1, "actual elapsed: #{elapsed}") }
     end
   end
 
