@@ -27,14 +27,14 @@ class SocketHelperTest < Test::Unit::TestCase
     def initialize(port, host: '127.0.0.1', cert_path: nil, private_key_path: nil, ca_path: nil)
       server = TCPServer.open(host, port)
       ctx = OpenSSL::SSL::SSLContext.new
-      ctx.cert = OpenSSL::X509::Certificate.new(File.open(cert_path)) if cert_path
+      ctx.cert = OpenSSL::X509::Certificate.new(File.read(cert_path)) if cert_path
 
       cert_store = OpenSSL::X509::Store.new
       cert_store.set_default_paths
       cert_store.add_file(ca_path) if ca_path
       ctx.cert_store = cert_store
 
-      ctx.key = OpenSSL::PKey::RSA.new(File.open(private_key_path)) if private_key_path
+      ctx.key = OpenSSL::PKey::RSA.new(File.read(private_key_path)) if private_key_path
       ctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
       ctx.verify_hostname = false
 
@@ -185,10 +185,23 @@ class SocketHelperTest < Test::Unit::TestCase
   test 'with mismatched IP address subjectAltName' do
     with_ip_san_certificate('127.0.0.2') do |cert_path, private_key_path|
       EchoTLSServer.new(@port, cert_path: cert_path, private_key_path: private_key_path).start do
-        assert_raise(OpenSSL::SSL::SSLError) do
+        error = assert_raise(OpenSSL::SSL::SSLError) do
           SocketHelperTestPlugin.new.socket_create_tls('127.0.0.1', @port, cert_paths: [cert_path])
         end
+        assert_match(/"127\.0\.0\.1" does not match the server certificate/, error.message)
       end
+    end
+  end
+
+  test 'with fqdn for a host given as an IP address' do
+    cert_path = File.join(CERT_DIR, 'cert.pem')
+    private_key_path = File.join(CERT_DIR, 'cert-key.pem')
+
+    EchoTLSServer.new(@port, cert_path: cert_path, private_key_path: private_key_path).start do
+      client = SocketHelperTestPlugin.new.socket_create_tls('127.0.0.1', @port, fqdn: 'server.testing.fluentd.org', cert_paths: [cert_path])
+      client.write('hello')
+      assert_equal 'hello', client.readpartial(100)
+      client.close
     end
   end
 
