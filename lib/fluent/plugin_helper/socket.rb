@@ -180,7 +180,11 @@ module Fluent
         begin
           if verify_fqdn
             log.trace "checking peer's certificate", subject: sock.peer_cert.subject
-            sock.post_connection_check(fqdn)
+            if fqdn
+              sock.post_connection_check(fqdn)
+            else
+              socket_verify_ip_address_san(sock.peer_cert, host)
+            end
             verify = sock.verify_result
             if verify != OpenSSL::X509::V_OK
               err_name = Socket.tls_verify_result_name(verify)
@@ -189,6 +193,7 @@ module Fluent
             end
           end
         rescue OpenSSL::SSL::SSLError => e
+          sock.close rescue nil
           log.warn "failed to verify certification while connecting tls session", host: host, fqdn: fqdn, error: e
           raise
         end
@@ -202,6 +207,21 @@ module Fluent
         else
           sock
         end
+      end
+
+      # An IP address must match an iPAddress subjectAltName exactly (RFC 9525).
+      # OpenSSL::SSL.verify_certificate_identity also matches it against dNSName and CN.
+      def socket_verify_ip_address_san(cert, ip_address)
+        address = IPAddr.new(ip_address).hton
+        cert.extensions.each do |ext|
+          next unless ext.oid == 'subjectAltName'
+          sans = OpenSSL::ASN1.decode(ext.value_der)
+          next unless sans.is_a?(OpenSSL::ASN1::Sequence)
+          return if sans.value.any? { |san| san.tag_class == :CONTEXT_SPECIFIC && san.tag == 7 && san.value == address }
+        rescue OpenSSL::ASN1::ASN1Error
+          next
+        end
+        raise OpenSSL::SSL::SSLError, "IP address \"#{ip_address}\" does not match the server certificate"
       end
 
       def socket_certificates_from_file(path)
