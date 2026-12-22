@@ -965,6 +965,22 @@ class BufferedOutputTest < Test::Unit::TestCase
                    chunks.map{|c| [c.metadata.timekey, c.read] }
     end
 
+    data(record: [1, "broken", /record must be a Hash/],
+         time: [1.5, {"n" => 2}, /time must be a Fluent::EventTime/],
+         time_without_to_i: [{}, {"n" => 2}, /time must be a Fluent::EventTime/],
+         nan_time: [Float::NAN, {"n" => 2}, /time must be a Fluent::EventTime/])
+    test 'event stream is rejected if an event in the same second as the previous one is invalid' do |(time, record, message)|
+      @i.thread_wait_until_start
+      @i.interrupt_flushes
+      @i.register(:format){|tag, t, r| "#{r}\n" }
+
+      es = Fluent::ArrayEventStream.new([[1, {"n" => 1}], [time, record]])
+      e = assert_raise(ArgumentError) { @i.emit_events('test.tag', es) }
+
+      assert_match message, e.message
+      assert_equal 0, @i.buffer.stage.size
+    end
+
     test '#write is called per time ranges after timekey_wait, and buffer chunk is purged' do
       Timecop.freeze( Time.parse('2016-04-13 14:04:00 +0900') )
 

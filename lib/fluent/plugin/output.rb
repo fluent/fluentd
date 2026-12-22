@@ -1123,7 +1123,9 @@ module Fluent
         reuse_meta = @chunk_keys&.empty?
         meta = data = time_int = nil
         es.each(unpacker: Fluent::MessagePackFactory.thread_local_msgpack_unpacker) do |time, record|
-          unless reuse_meta && meta && time.to_i == time_int
+          if reuse_meta && meta && (time.is_a?(Fluent::EventTime) || time.is_a?(Integer)) && time.to_i == time_int
+            raise ArgumentError, "record must be a Hash: #{record.class}" unless record.nil? || record.is_a?(Hash)
+          else
             meta = metadata(tag, time, record)
             time_int = time.to_i if reuse_meta
             data = nil
