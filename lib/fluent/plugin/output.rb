@@ -970,7 +970,7 @@ module Fluent
 
         raise ArgumentError, "tag must be a String: #{tag.class}" unless tag.nil? || tag.is_a?(String)
         raise ArgumentError, "time must be a Fluent::EventTime (or Integer): #{time.class}" unless time.nil? || time.is_a?(Fluent::EventTime) || time.is_a?(Integer)
-        raise ArgumentError, "record must be a Hash: #{record.class}" unless record.nil? || record.is_a?(Hash)
+        check_record_type(record)
 
         if @chunk_keys.nil? && @chunk_key_time.nil? && @chunk_key_tag.nil?
           # for tests
@@ -1008,6 +1008,11 @@ module Fluent
           meta
         end
       end
+
+      def check_record_type(record)
+        raise ArgumentError, "record must be a Hash: #{record.class}" unless record.nil? || record.is_a?(Hash)
+      end
+      private :check_record_type
 
       def calculate_timekey(time)
         time_int = time.to_i
@@ -1124,7 +1129,7 @@ module Fluent
         meta = data = time_int = nil
         es.each(unpacker: Fluent::MessagePackFactory.thread_local_msgpack_unpacker) do |time, record|
           if reuse_meta && meta && (time.is_a?(Fluent::EventTime) || time.is_a?(Integer)) && time.to_i == time_int
-            raise ArgumentError, "record must be a Hash: #{record.class}" unless record.nil? || record.is_a?(Hash)
+            check_record_type(record)
           else
             meta = metadata(tag, time, record)
             time_int = time.to_i if reuse_meta

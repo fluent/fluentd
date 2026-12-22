@@ -969,7 +969,7 @@ class BufferedOutputTest < Test::Unit::TestCase
          time: [1.5, {"n" => 2}, /time must be a Fluent::EventTime/],
          time_without_to_i: [{}, {"n" => 2}, /time must be a Fluent::EventTime/],
          nan_time: [Float::NAN, {"n" => 2}, /time must be a Fluent::EventTime/])
-    test 'event stream is rejected if an event in the same second as the previous one is invalid' do |(time, record, message)|
+    test 'event stream is rejected if a later event is invalid' do |(time, record, message)|
       @i.thread_wait_until_start
       @i.interrupt_flushes
       @i.register(:format){|tag, t, r| "#{r}\n" }
