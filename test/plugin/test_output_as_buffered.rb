@@ -939,6 +939,48 @@ class BufferedOutputTest < Test::Unit::TestCase
       end
     end
 
+    test 'events of an event stream are written into the chunk of each time range' do
+      Timecop.freeze( Time.parse('2016-04-13 14:04:00 +0900') )
+      @i.thread_wait_until_start
+      @i.interrupt_flushes
+
+      @i.register(:format){|tag, time, record| record["skip"] ? nil : "#{record["n"]}\n" }
+
+      t1 = Fluent::EventTime.parse('2016-04-13 14:03:21 +0900')
+      t2 = Fluent::EventTime.parse('2016-04-13 14:03:30 +0900')
+      t3 = Fluent::EventTime.parse('2016-04-13 14:04:00 +0900')
+      es = Fluent::ArrayEventStream.new([
+        [t1, {"n" => 1}],
+        [Fluent::EventTime.new(t1.sec, 500_000_000), {"n" => 2}],
+        [t2, {"n" => 3, "skip" => true}],
+        [t2, {"n" => 4}],
+        [Fluent::EventTime.new(t2.sec - 1), {"n" => 5}],
+        [t3, {"n" => 6}],
+        [t1, {"n" => 7}],
+      ])
+      @i.emit_events('test.tag', es)
+
+      chunks = @i.buffer.stage.values.sort_by{|c| c.metadata.timekey }
+      assert_equal [[t1.to_i - 21, "1\n2\n5\n7\n"], [t2.to_i, "4\n"], [t3.to_i, "6\n"]],
+                   chunks.map{|c| [c.metadata.timekey, c.read] }
+    end
+
+    data(record: [1, "broken", /record must be a Hash/],
+         time: [1.5, {"n" => 2}, /time must be a Fluent::EventTime/],
+         time_without_to_i: [{}, {"n" => 2}, /time must be a Fluent::EventTime/],
+         nan_time: [Float::NAN, {"n" => 2}, /time must be a Fluent::EventTime/])
+    test 'event stream is rejected if a later event is invalid' do |(time, record, message)|
+      @i.thread_wait_until_start
+      @i.interrupt_flushes
+      @i.register(:format){|tag, t, r| "#{r}\n" }
+
+      es = Fluent::ArrayEventStream.new([[1, {"n" => 1}], [time, record]])
+      e = assert_raise(ArgumentError) { @i.emit_events('test.tag', es) }
+
+      assert_match message, e.message
+      assert_equal 0, @i.buffer.stage.size
+    end
+
     test '#write is called per time ranges after timekey_wait, and buffer chunk is purged' do
       Timecop.freeze( Time.parse('2016-04-13 14:04:00 +0900') )
 
