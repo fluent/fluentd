@@ -40,6 +40,7 @@ module Fluent
       def synchronize(*keys)
         return if keys.empty?
 
+        keys = keys.uniq
         locks = {}
         loop do
           @mutex.synchronize do
