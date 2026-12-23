@@ -158,13 +158,11 @@ module Fluent
           end
         end
 
-        # This is an optimization code. Current Struct's implementation is comparing all data.
-        # https://github.com/ruby/ruby/blob/0623e2b7cc621b1733a760b72af246b06c30cf96/struct.c#L1200-L1203
-        # Actually this overhead is very small but this class is generated *per chunk* (and used in hash object).
-        # This means that this class is one of the most called object in Fluentd.
-        # See https://github.com/fluent/fluentd/pull/2560
+        # Calculate the hash only once, because this is called many times per emit (see #2560) and
+        # because plugins may change strings in `variables`, which are shared with records.
+        # `seq` must not be included. It is reset to 0 after the hash is calculated.
         def hash
-          timekey.hash
+          @hash ||= [timekey, tag, variables].hash
         end
       end
 
