@@ -1,6 +1,7 @@
 require_relative 'helper'
 require 'fluent/test'
 require 'fluent/time'
+require 'timecop'
 
 class TimeParserTest < ::Test::Unit::TestCase
   def setup
@@ -376,4 +377,103 @@ class TimeParserTest < ::Test::Unit::TestCase
     end
   end
 
+  sub_test_case 'time format without year' do
+    teardown do
+      Timecop.return
+    end
+
+    data(
+      'last year, in January' => ['2027-01-01 00:00:05 UTC', 'Dec 31 23:59:59', '2026-12-31 23:59:59 UTC'],
+      'last year, months ago' => ['2027-01-10 00:00:00 UTC', 'Mar  5 01:02:03', '2026-03-05 01:02:03 UTC'],
+      'sender clock ahead at the end of the year' => ['2026-12-31 23:59:55 UTC', 'Jan  1 00:00:02', '2027-01-01 00:00:02 UTC'],
+      'sender clock ahead within the year' => ['2026-06-01 12:00:00 UTC', 'Jun  1 12:00:05', '2026-06-01 12:00:05 UTC'],
+      'exactly 7 days ahead' => ['2026-06-01 12:00:00 UTC', 'Jun  8 12:00:00', '2026-06-08 12:00:00 UTC'],
+      'more than 7 days ahead' => ['2026-06-01 12:00:00 UTC', 'Jun  8 12:00:01', '2025-06-08 12:00:01 UTC'],
+      'beginning of this year, in December' => ['2026-12-24 12:00:00 UTC', 'Jan  1 00:00:02', '2026-01-01 00:00:02 UTC'],
+      'leap day of last year' => ['2029-01-15 00:00:00 UTC', 'Feb 29 10:00:00', '2028-02-29 10:00:00 UTC'],
+    )
+    def test_infer_year(data)
+      now, text, expected = data
+      Timecop.freeze(Time.parse(now))
+
+      with_timezone('UTC') do
+        # Strptime does not support %k, so the second format goes through Time.strptime
+        ['%b %d %H:%M:%S', '%b %d %k:%M:%S'].each do |format|
+          assert_equal_event_time(event_time(expected), Fluent::TimeParser.new(format).parse(text))
+        end
+      end
+    end
+
+    data(
+      'timezone' => ['%b %d %H:%M:%S', false, '+09:00', 'Jan  1 05:00:00'],
+      'timezone name' => ['%b %d %H:%M:%S', false, 'Asia/Tokyo', 'Jan  1 05:00:00'],
+      '%z' => ['%b %d %H:%M:%S %z', true, nil, 'Jan  1 05:00:00 +0900'],
+      'utc' => ['%b %d %H:%M:%S', false, nil, 'Dec 31 20:00:00'],
+    )
+    def test_infer_year_with_timezone(data)
+      format, localtime, timezone, text = data
+      Timecop.freeze(Time.parse('2026-12-31 20:00:01 UTC'))
+
+      with_timezone('America/Bogota') do
+        parser = Fluent::TimeParser.new(format, localtime, timezone)
+        assert_equal_event_time(event_time('2026-12-31 20:00:00 UTC'), parser.parse(text))
+      end
+    end
+
+    def test_infer_year_with_mixed_time_type
+      Timecop.freeze(Time.parse('2027-01-01 00:00:05 UTC'))
+
+      with_timezone('UTC') do
+        i = DummyForTimeParser.new
+        i.configure(config_element('parse', '', {'time_type' => 'mixed',
+                                                 'time_format_fallbacks' => ['unixtime', '%b %d %H:%M:%S']}))
+        assert_equal_event_time(event_time('2026-12-31 23:59:59 UTC'), i.time_parser_create.parse('Dec 31 23:59:59'))
+      end
+    end
+
+    data(
+      'within 7 days' => ['2026-12-25 07:30:00 UTC', '2026-12-31 15:00:00 UTC'],
+      'more than 7 days' => ['2026-12-24 14:59:59 UTC', '2025-12-31 15:00:00 UTC'],
+    )
+    def test_infer_year_when_time_zone_is_ahead_of_local(data)
+      now, expected = data
+      Timecop.freeze(Time.parse(now))
+
+      with_timezone('Pacific/Honolulu') do
+        parser = Fluent::TimeParser.new('%b %d %H:%M:%S', false, 'Asia/Tokyo')
+        assert_equal_event_time(event_time(expected), parser.parse('Jan  1 00:00:00'))
+      end
+    end
+
+    data(
+      'year' => ['%Y %b %d', '2030 Dec 31', '2030-12-31 00:00:00 UTC'],
+      'two-digit year' => ['%d/%b/%y', '31/Dec/30', '2030-12-31 00:00:00 UTC'],
+      'year with modifier' => ['%d %b %EY', '31 Dec 2030', '2030-12-31 00:00:00 UTC'],
+      'date with year' => ['%F %T', '2030-12-31 01:02:03', '2030-12-31 01:02:03 UTC'],
+      'date with year and literal %b' => ['%%b %d %F %T', '%b 31 2030-12-31 01:02:03', '2030-12-31 01:02:03 UTC'],
+    )
+    def test_keep_given_year(data)
+      format, text, expected = data
+      Timecop.freeze(Time.parse('2027-01-01 00:00:05 UTC'))
+
+      with_timezone('UTC') do
+        assert_equal_event_time(event_time(expected), Fluent::TimeParser.new(format).parse(text))
+      end
+    end
+
+    def test_time_only_format_is_today
+      with_timezone('UTC') do
+        today = Time.now
+        time = Time.at(Fluent::TimeParser.new('%H:%M:%S').parse('01:02:03').to_i)
+        omit 'the date changed during the test' if Time.now.day != today.day
+        assert_equal([today.year, today.month, today.day, 1, 2, 3], [time.year, time.month, time.day, time.hour, time.min, time.sec])
+      end
+    end
+
+    def test_invalid_time
+      parser = Fluent::TimeParser.new('%b %d %H:%M:%S')
+      e = assert_raise(Fluent::TimeParser::TimeParseError) { parser.parse('Foo 31 23:59:59') }
+      assert_include(e.message, 'value = Foo 31 23:59:59,')
+    end
+  end
 end

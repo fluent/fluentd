@@ -282,7 +282,7 @@ module Fluent
                              if Fluent::TimeMixin::TIME_TYPES.include?(time_format)
                                time_type, time_format = time_format, nil # unixtime/float
                              end
-                             time_parser_create(type: time_type.to_sym, format: time_format, timezone: timezone)
+                             time_parser_create(type: time_type.to_sym, format: time_format, timezone: timezone, infer_year: false)
                            else
                              time_parser_create(type: :string, format: nil, timezone: nil)
                            end
