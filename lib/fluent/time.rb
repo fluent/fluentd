@@ -221,6 +221,8 @@ module Fluent
     DAY_DIRECTIVES = %w[d e].freeze
     # How far ahead of now a time without year can be, for wrong clocks and time zones
     YEARLESS_TIME_TOLERANCE = 7 * 24 * 60 * 60
+    # How far ahead a time can be to get the next year. With 7 days, old lines from early January would get it too
+    NEXT_YEAR_TOLERANCE = 24 * 60 * 60
 
     # Returns true if format has a month and a day but no year, like the one of RFC 3164.
     def self.yearless_format?(format)
@@ -286,15 +288,18 @@ module Fluent
     def with_inferred_year(parse, parser_with_year)
       ->(v){
         time = parse.call(v)
-        limit = Time.now + YEARLESS_TIME_TOLERANCE
+        now = Time.now
+        limit = now + YEARLESS_TIME_TOLERANCE
+        next_year_limit = now + NEXT_YEAR_TOLERANCE
         # Parsing with a year can be much slower, so do it only when the year can differ.
         next time if time.sec <= limit.to_i && time.sec > limit.to_i - 365 * 24 * 60 * 60
 
         # A day later, because it can already be the next year in the time zone of v.
         year = (limit + 24 * 60 * 60).year
+        current_year_sec = time.sec
         year.downto(year - 2) do |y|
           time = parser_with_year.parse("#{y} #{v}")
-          break if time.sec <= limit.to_i
+          break if time.sec <= (time.sec > current_year_sec ? next_year_limit : limit).to_i
         end
         time
       }

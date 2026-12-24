@@ -431,16 +431,32 @@ class TimeParserTest < ::Test::Unit::TestCase
       end
     end
 
+    # The next tests use %k, because Strptime reads the real clock and Timecop does not change it
     data(
-      'within 7 days' => ['2026-12-25 07:30:00 UTC', '2026-12-31 15:00:00 UTC'],
-      'more than 7 days' => ['2026-12-24 14:59:59 UTC', '2025-12-31 15:00:00 UTC'],
+      'within a day' => ['2026-12-31 00:00:02 UTC', '2027-01-01 00:00:02 UTC'],
+      'more than a day' => ['2026-12-31 00:00:01 UTC', '2026-01-01 00:00:02 UTC'],
+      'last week of December' => ['2026-12-28 12:00:00 UTC', '2026-01-01 00:00:02 UTC'],
     )
-    def test_infer_year_when_time_zone_is_ahead_of_local(data)
+    def test_infer_next_year_only_within_a_day(data)
       now, expected = data
       Timecop.freeze(Time.parse(now))
 
+      with_timezone('UTC') do
+        parser = Fluent::TimeParser.new('%b %d %k:%M:%S')
+        assert_equal_event_time(event_time(expected), parser.parse('Jan  1 00:00:02'))
+      end
+    end
+
+    data(
+      'within a day' => ['2026-12-30 15:00:00 UTC', '2026-12-31 15:00:00 UTC'],
+      'more than a day' => ['2026-12-30 14:59:59 UTC', '2025-12-31 15:00:00 UTC'],
+    )
+    def test_infer_year_when_time_zone_is_ahead_of_local(data)
+      now, expected = data
+
       with_timezone('Pacific/Honolulu') do
-        parser = Fluent::TimeParser.new('%b %d %H:%M:%S', false, 'Asia/Tokyo')
+        Timecop.freeze(Time.parse(now).getlocal)
+        parser = Fluent::TimeParser.new('%b %d %k:%M:%S', false, 'Asia/Tokyo')
         assert_equal_event_time(event_time(expected), parser.parse('Jan  1 00:00:00'))
       end
     end
