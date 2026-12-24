@@ -499,6 +499,8 @@ module Fluent::Plugin
 
         def open
           io = @open_file ? @open_file.call(@path) : Fluent::FileWrapper.open(@path)
+          # Warn again if the path becomes a link again.
+          @link_refused = false
           io.seek(@watcher.pe.read_pos + @fifo.reading_bytesize)
           # On Windows, FileWrapper gives the IO an #ino that matches FileWrapper.stat.
           @read_inode = io.respond_to?(:ino) ? io.ino : io.stat.ino

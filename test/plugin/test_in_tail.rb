@@ -5197,6 +5197,23 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal 1, plugin.log.out.logs.grep(/is not opened because/).size
     end
 
+    test "logs again that a file is not opened after the file is opened" do
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+      plugin = create_driver(tail_config("#{@watched}/*.log", "follow_symlinks" => "false"), false).instance
+      watcher = flexmock("watcher", pe: flexmock("pe", read_pos: 0))
+      handler = plugin.__send__(:io_handler, watcher, "#{@watched}/link.log")
+
+      assert_nil handler.__send__(:open)
+      File.unlink("#{@watched}/link.log")
+      File.binwrite("#{@watched}/link.log", "app 1\n")
+      handler.__send__(:open).close
+      File.unlink("#{@watched}/link.log")
+      symlink("#{@other_dir}/other.log", "#{@watched}/link.log")
+      assert_nil handler.__send__(:open)
+
+      assert_equal 2, plugin.log.out.logs.grep(/is not opened because/).size
+    end
+
     test "does not log a refusal for a looped link with follow_symlinks true" do
       symlink("#{@watched}/b.log", "#{@watched}/a.log")
       symlink("#{@watched}/a.log", "#{@watched}/b.log")
