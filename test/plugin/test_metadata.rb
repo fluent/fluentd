@@ -83,6 +83,18 @@ class BufferMetadataTest < Test::Unit::TestCase
       assert_equal(meta(1, "t", {a: "x"}).hash, m.hash)
     end
 
+    data(timekey: ["timekey=", 2, [2, "t", {a: "x"}]],
+         tag: ["tag=", "t2", [1, "t2", {a: "x"}]],
+         variables: ["variables=", {a: "y"}, [1, "t", {a: "y"}]])
+    test 'metadata has the same hash as equal metadata after a field is changed' do |(setter, value, expected)|
+      m = meta(1, "t", {a: "x"})
+      m.hash
+      m.public_send(setter, value)
+
+      assert_equal(meta(*expected), m)
+      assert_equal(meta(*expected).hash, m.hash)
+    end
+
     test 'metadata can be found as a key of Hash after strings in variables are changed' do
       m = meta(1, "t", {a: +"x"})
       stage = {m => :chunk}

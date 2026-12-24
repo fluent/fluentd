@@ -164,6 +164,15 @@ module Fluent
         def hash
           @hash ||= [timekey, tag, variables].hash
         end
+
+        # Plugins may change these fields after the hash is calculated, so calculate it again.
+        [:timekey, :tag, :variables].each do |name|
+          remove_method("#{name}=") # Avoid the warning of method redefinition
+          define_method("#{name}=") do |value|
+            @hash = nil
+            self[name] = value
+          end
+        end
       end
 
       # for metrics
