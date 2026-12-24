@@ -112,7 +112,8 @@ module Fluent
 
       l, r =
          begin
-           worker_id_str.split('-', 2).map { |v| Integer(v) }
+           # Integer() only checks the syntax. RootAgent#configure reads the ids with to_i, e.g. 010 is 10.
+           worker_id_str.split('-', 2).each { |v| Integer(v) }.map(&:to_i)
          rescue TypeError, ArgumentError
            raise Fluent::ConfigError, "worker id should be integer: #{worker_id_str}"
          end
