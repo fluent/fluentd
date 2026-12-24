@@ -565,6 +565,83 @@ class YamlParserTest < Test::Unit::TestCase
     assert_equal('foobarbaz', config.elements[1]['common_param'])
   end
 
+  def test_reuse_sections_by_alias
+    write_config "#{TMP_DIR}/test_reuse_sections_by_alias.yaml", <<~EOS
+      config:
+        - match:
+            $tag: dummy_tag_1
+            $type: dummy_type_1
+            buffer: &buffer
+              $arg: [tag, time]
+              $type: file
+              $id: dummy_id
+              path: /path/to/buffer
+        - match:
+            $tag: dummy_tag_2
+            $type: dummy_type_2
+            buffer: *buffer
+        - match:
+            $tag: dummy_tag_3
+            $type: dummy_type_3
+            buffer:
+              <<: *buffer
+              path: /path/to/another_buffer
+    EOS
+
+    config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_reuse_sections_by_alias.yaml")
+    buffers = config.elements.map { |e| e.elements('buffer').first }
+    assert_equal(['tag,time'] * 3, buffers.map(&:arg))
+    assert_equal(['file'] * 3, buffers.map { |b| b['@type'] })
+    assert_equal(['dummy_id'] * 3, buffers.map { |b| b['@id'] })
+    assert_equal(['/path/to/buffer', '/path/to/buffer', '/path/to/another_buffer'], buffers.map { |b| b['path'] })
+  end
+
+  def test_reuse_merged_section_with_nested_section
+    write_config "#{TMP_DIR}/test_reuse_merged_section_with_nested_section.yaml", <<~EOS
+      common_parameter: &common_parameter
+        $type: dummy_type
+        format:
+          $type: json
+
+      config:
+        - match:
+            $tag: dummy_tag_1
+            <<: *common_parameter
+        - match:
+            $tag: dummy_tag_2
+            <<: *common_parameter
+    EOS
+
+    config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_reuse_merged_section_with_nested_section.yaml")
+    assert_equal(['dummy_type'] * 2, config.elements.map { |e| e['@type'] })
+    assert_equal(['json'] * 2, config.elements.map { |e| e.elements('format').first['@type'] })
+  end
+
+  def test_reuse_pipeline_by_alias
+    write_config "#{TMP_DIR}/test_reuse_pipeline_by_alias.yaml", <<~EOS
+      config:
+        - label:
+            $name: "@dummy_1"
+            config: &pipeline
+              - filter:
+                  $tag: dummy_tag
+                  $type: dummy_filter
+              - match:
+                  $tag: dummy_tag
+                  $type: dummy_match
+        - label:
+            $name: "@dummy_2"
+            config: *pipeline
+    EOS
+
+    config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_reuse_pipeline_by_alias.yaml")
+    assert_equal(['@dummy_1', '@dummy_2'], config.elements.map(&:arg))
+    config.elements.each do |label|
+      assert_equal(['filter', 'match'], label.elements.map(&:name))
+      assert_equal(['dummy_filter', 'dummy_match'], label.elements.map { |e| e['@type'] })
+    end
+  end
+
   def test_unknown_anchor
     write_config "#{TMP_DIR}/test_unknown_anchor.yaml", <<~EOS
       common_parameter: &common_parameter
