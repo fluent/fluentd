@@ -121,8 +121,16 @@ module Fluent::Plugin
       time ||= extract_time_from_record(record) || Fluent::EventTime.now
       router.emit(tag, time, record)
     rescue => e
-      log.error "exec failed to emit", tag: tag, record: JSON.generate(record), error: e
+      log.error "exec failed to emit", tag: tag, record: loggable_record(record), error: e
       router.emit_error_event(tag, time, record, e) if tag && time && record
+    end
+
+    # A record can have values that can't be in JSON, such as binary data that
+    # is not ASCII. Raising here would end the reading of the command output.
+    def loggable_record(record)
+      JSON.generate(record)
+    rescue JSON::JSONError, EncodingError
+      record.inspect
     end
   end
 end

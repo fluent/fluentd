@@ -630,4 +630,36 @@ class ExecFilterOutputTest < Test::Unit::TestCase
     assert_false d.broken?, "expected both records before shutdown"
     assert_equal [{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record }
   end
+
+  data(
+    "invalid UTF-8" => 'bad\t\xFF',
+    "valid UTF-8" => 'bad\t\u3042',
+  )
+  test 'keeps reading the output after a non-ASCII record that fails to be emitted' do |line|
+    d = create_driver %[
+      command ruby -e 'STDOUT.sync = true; STDIN.gets; puts "2020-01-01\\t1", "#{line}", "2020-01-03\\t3"'
+      tag test
+      <format>
+        @type tsv
+        keys message
+      </format>
+      <parse>
+        @type tsv
+        keys t,k
+      </parse>
+      <extract>
+        time_key t
+        time_type string
+        time_format %Y-%m-%d
+      </extract>
+    ]
+
+    d.run(default_tag: 'input.test', expect_emits: 2, timeout: 10) do
+      d.feed(event_time("2011-01-02 13:14:15 +0900"), {"message" => "x"})
+    end
+
+    assert_false d.broken?, "expected both records before shutdown"
+    assert_equal [{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record }
+    assert_equal 1, d.logs.count { |log| log.include?("exec_filter failed to emit") && log.include?("TimeParseError") }
+  end
 end

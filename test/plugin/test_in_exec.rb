@@ -377,5 +377,24 @@ EOC
       assert_equal [event_time("2020-01-01", format: "%Y-%m-%d"), event_time("2020-01-03", format: "%Y-%m-%d")],
                    d.events.map { |_tag, time, _record| time }
     end
+
+    test 'skips only the record that fails to be emitted when it is not valid UTF-8' do
+      d = create_driver %[
+        command ruby -rmsgpack -e 'print [{t: "2020-01-01", k: "1"}, {t: "bad", k: "\\xFF"}, {t: "2020-01-03", k: "3"}].map(&:to_msgpack).join'
+        tag test
+        <parse>
+          @type msgpack
+        </parse>
+        <extract>
+          time_key t
+          time_type string
+          time_format %Y-%m-%d
+        </extract>
+      ]
+      d.run(expect_records: 2, timeout: 10)
+
+      assert_equal [{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record }
+      assert_equal 1, d.logs.count { |log| log.include?("exec failed to emit") && log.include?("TimeParseError") }
+    end
   end
 end
