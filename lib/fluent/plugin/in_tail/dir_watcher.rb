@@ -906,7 +906,6 @@ module Fluent::Plugin
           # by a rotation after the open. So compare only the directories.
           File.dirname(opened_path).b == File.dirname(expected).b
         else
-          # This is not complete: a directory can be a link only at the time of the open.
           !symlink_in_descendant_path?(path, size) && same_file?(io, path)
         end
       end
