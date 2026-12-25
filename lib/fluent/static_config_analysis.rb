@@ -75,11 +75,14 @@ module Fluent
       supported_directives = %w[source match filter label]
       conf.elements(name: 'worker').each do |config|
         ids = parse_worker_id(config)
-        ids.each do |id|
-          if available_worker_ids.include?(id)
-            available_worker_ids.delete(id)
-          else
-            raise Fluent::ConfigError, "specified worker_id<#{id}> collisions is detected on <worker> directive. Available worker id(s): #{available_worker_ids}"
+        # Same as RootAgent#configure: `<worker N>` can be repeated, only overlapping `<worker N-M>` are refused.
+        if config.arg.include?('-')
+          ids.each do |id|
+            if available_worker_ids.include?(id)
+              available_worker_ids.delete(id)
+            else
+              raise Fluent::ConfigError, "specified worker_id<#{id}> collisions is detected on <worker> directive. Available worker id(s): #{available_worker_ids}"
+            end
           end
         end
 
@@ -109,7 +112,8 @@ module Fluent
 
       l, r =
          begin
-           worker_id_str.split('-', 2).map { |v| Integer(v) }
+           # Integer() only checks the syntax. RootAgent#configure reads the ids with to_i, e.g. 010 is 10.
+           worker_id_str.split('-', 2).each { |v| Integer(v) }.map(&:to_i)
          rescue TypeError, ArgumentError
            raise Fluent::ConfigError, "worker id should be integer: #{worker_id_str}"
          end
@@ -131,7 +135,7 @@ module Fluent
         raise Fluent::ConfigError, "greater first_worker_id<#{l}> than last_worker_id<#{r}> specified by <worker> directive is not allowed. Available multi worker assign syntax is <smaller_worker_id>-<greater_worker_id>"
       end
 
-      [l, r]
+      [*l..r]
     end
 
     def static_label_analyse(conf)
