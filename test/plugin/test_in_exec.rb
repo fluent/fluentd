@@ -380,7 +380,7 @@ EOC
 
     test 'skips only the record that fails to be emitted when it is not valid UTF-8' do
       d = create_driver %[
-        command ruby -rmsgpack -e 'print [{t: "2020-01-01", k: "1"}, {t: "bad", k: "\\xFF"}, {t: "2020-01-03", k: "3"}].map(&:to_msgpack).join'
+        command ruby -rmsgpack -e 'print [{t: "2020-01-01", k: "1"}, {t: "bad", k: "\\xFF".b}, {t: "2020-01-03", k: "3"}].map(&:to_msgpack).join'
         tag test
         <parse>
           @type msgpack
@@ -395,6 +395,36 @@ EOC
 
       assert_equal [{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record }
       assert_equal 1, d.logs.count { |log| log.include?("exec failed to emit") && log.include?("TimeParseError") }
+    end
+
+    data(
+      "invalid UTF-8 time" => ['tag\t\xFF\t2', "tag"],
+      "valid UTF-8 time" => ['tag\t\u3042\t\u3044', "tag"],
+      "invalid UTF-8 tag" => ['\xFF\tbad\t2', '"\xFF"'],
+      "valid UTF-8 tag" => ['\u3042\tbad\t2', "\u3042"],
+    )
+    test 'logs a non-ASCII record that fails to be emitted as valid JSON' do |(line, logged_tag)|
+      d = create_driver %[
+        command ruby -e 'puts "tag\\t2020-01-01\\t1", "#{line}", "tag\\t2020-01-03\\t3"'
+        <parse>
+          @type tsv
+          keys tag,t,k
+        </parse>
+        <extract>
+          tag_key tag
+          time_key t
+          time_type string
+          time_format %Y-%m-%d
+        </extract>
+      ]
+      log_events = []
+      stub($log).log_event_enabled { true }
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| log_events << record if tag == "fluent.error" }
+      d.run(expect_records: 2, timeout: 10)
+
+      assert_equal [{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record }
+      assert_equal [logged_tag], log_events.map { |record| record["tag"] }
+      assert_nothing_raised { JSON.generate(log_events.first) }
     end
   end
 end

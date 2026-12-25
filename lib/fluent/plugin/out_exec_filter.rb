@@ -16,11 +16,12 @@
 require 'fluent/plugin/output'
 require 'fluent/env'
 require 'fluent/config/error'
-
-require 'json'
+require 'fluent/plugin/exec_log_util'
 
 module Fluent::Plugin
   class ExecFilterOutput < Output
+    include ExecLogUtil
+
     Fluent::Plugin.register_output('exec_filter', self)
 
     helpers :compat_parameters, :inject, :formatter, :parser, :extract, :child_process, :event_emitter
@@ -313,19 +314,11 @@ module Fluent::Plugin
       router.emit(tag, time, record)
     rescue => e
       if @suppress_error_log_interval == 0 || Time.now.to_i > @next_log_time
-        log.error "exec_filter failed to emit", record: loggable_record(record), error: e
+        log.error "exec_filter failed to emit", record: loggable_record(record), error: loggable_error(e)
         log.error_backtrace e.backtrace
         @next_log_time = Time.now.to_i + @suppress_error_log_interval
       end
       router.emit_error_event(tag, time, record, e) if tag && time && record
-    end
-
-    # A record can have values that can't be in JSON, such as binary data that
-    # is not ASCII. Raising here would end the reading of the command output.
-    def loggable_record(record)
-      JSON.generate(record)
-    rescue JSON::JSONError, EncodingError
-      record.inspect
     end
   end
 end

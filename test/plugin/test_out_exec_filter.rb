@@ -634,6 +634,8 @@ class ExecFilterOutputTest < Test::Unit::TestCase
   data(
     "invalid UTF-8" => 'bad\t\xFF',
     "valid UTF-8" => 'bad\t\u3042',
+    "invalid UTF-8 time" => '\xFF\t2',
+    "valid UTF-8 time" => '\u3042\t\u3044',
   )
   test 'keeps reading the output after a non-ASCII record that fails to be emitted' do |line|
     d = create_driver %[
@@ -654,6 +656,9 @@ class ExecFilterOutputTest < Test::Unit::TestCase
       </extract>
     ]
 
+    log_events = []
+    stub($log).log_event_enabled { true }
+    stub(Fluent::Engine).push_log_event { |tag, _time, record| log_events << record if tag == "fluent.error" && record.key?("record") }
     d.run(default_tag: 'input.test', expect_emits: 2, timeout: 10) do
       d.feed(event_time("2011-01-02 13:14:15 +0900"), {"message" => "x"})
     end
@@ -661,5 +666,7 @@ class ExecFilterOutputTest < Test::Unit::TestCase
     assert_false d.broken?, "expected both records before shutdown"
     assert_equal [{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record }
     assert_equal 1, d.logs.count { |log| log.include?("exec_filter failed to emit") && log.include?("TimeParseError") }
+    assert_equal 1, log_events.size
+    assert_nothing_raised { JSON.generate(log_events.first) }
   end
 end

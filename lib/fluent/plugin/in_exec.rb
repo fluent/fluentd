@@ -15,10 +15,12 @@
 #
 
 require 'fluent/plugin/input'
-require 'json'
+require 'fluent/plugin/exec_log_util'
 
 module Fluent::Plugin
   class ExecInput < Fluent::Plugin::Input
+    include ExecLogUtil
+
     Fluent::Plugin.register_input('exec', self)
 
     helpers :compat_parameters, :extract, :parser, :child_process
@@ -121,16 +123,8 @@ module Fluent::Plugin
       time ||= extract_time_from_record(record) || Fluent::EventTime.now
       router.emit(tag, time, record)
     rescue => e
-      log.error "exec failed to emit", tag: tag, record: loggable_record(record), error: e
+      log.error "exec failed to emit", tag: tag && loggable_message(tag), record: loggable_record(record), error: loggable_error(e)
       router.emit_error_event(tag, time, record, e) if tag && time && record
-    end
-
-    # A record can have values that can't be in JSON, such as binary data that
-    # is not ASCII. Raising here would end the reading of the command output.
-    def loggable_record(record)
-      JSON.generate(record)
-    rescue JSON::JSONError, EncodingError
-      record.inspect
     end
   end
 end
