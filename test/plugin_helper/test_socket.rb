@@ -227,4 +227,207 @@ class SocketHelperTest < Test::Unit::TestCase
       SocketHelperTestPlugin.new.socket_create_tls('127.0.0.1', @port, cert_path: cert_path)
     end
   end
+
+  sub_test_case 'socket cleanup on TLS setup, handshake, and verification errors' do
+    def plugin_capturing_tcpsock
+      plugin = SocketHelperTestPlugin.new
+      captured = []
+      stub.proxy(plugin).socket_create_tcp do |sock|
+        captured << sock
+        sock
+      end
+      [plugin, captured]
+    end
+
+    def with_plain_tcp_server(&block)
+      server = TCPServer.new('127.0.0.1', @port)
+      stop = false
+      clients = []
+      thread = Thread.new do
+        until stop
+          ready = IO.select([server], nil, nil, 0.05)
+          next unless ready
+          clients << server.accept
+        end
+      rescue IOError, Errno::EBADF
+      end
+      yield
+    ensure
+      stop = true
+      server.close unless server.closed?
+      thread&.join(1)
+      clients.each { |c| c.close unless c.closed? }
+    end
+
+    data('connect_timeout nil' => nil,
+         'connect_timeout 5' => 5)
+    test 'closes socket on OpenSSL::SSL::SSLError during handshake' do |connect_timeout|
+      cert_path = File.join(CERT_DIR, 'cert.pem')
+      private_key_path = File.join(CERT_DIR, 'cert-key.pem')
+      plugin, captured = plugin_capturing_tcpsock
+
+      EchoTLSServer.new(@port, cert_path: cert_path, private_key_path: private_key_path).start do
+        assert_raise(OpenSSL::SSL::SSLError) do
+          plugin.socket_create_tls('127.0.0.1', @port, verify_fqdn: false, connect_timeout: connect_timeout)
+        end
+      end
+
+      assert_equal 1, captured.size
+      assert_true captured.first.closed?
+    end
+
+    data('ECONNRESET without connect_timeout' => [Errno::ECONNRESET, nil],
+         'ECONNRESET with connect_timeout' => [Errno::ECONNRESET, 5],
+         'EOFError without connect_timeout' => [EOFError, nil],
+         'EOFError with connect_timeout' => [EOFError, 5])
+    test 'closes socket on handshake read/reset errors' do |(error_class, connect_timeout)|
+      plugin, captured = plugin_capturing_tcpsock
+      stub.any_instance_of(Fluent::PluginHelper::Socket::WrappedSocket::TLS).connect do
+        raise error_class, 'simulated handshake failure'
+      end
+
+      with_plain_tcp_server do
+        assert_raise(error_class) do
+          plugin.socket_create_tls('127.0.0.1', @port, insecure: true, connect_timeout: connect_timeout)
+        end
+      end
+
+      assert_equal 1, captured.size
+      assert_true captured.first.closed?
+    end
+
+    test 'closes socket on Timeout::Error during handshake' do
+      plugin, captured = plugin_capturing_tcpsock
+
+      with_plain_tcp_server do
+        assert_raise(Timeout::Error) do
+          plugin.socket_create_tls('127.0.0.1', @port, insecure: true, connect_timeout: 0.1)
+        end
+      end
+
+      assert_equal 1, captured.size
+      assert_true captured.first.closed?
+    end
+
+    test 'closes underlying tcpsock if TLS wrapper initialization fails' do
+      plugin, captured = plugin_capturing_tcpsock
+      stub(Fluent::PluginHelper::Socket::WrappedSocket::TLS).new do |*_args|
+        raise RuntimeError, 'simulated TLS init failure'
+      end
+
+      with_plain_tcp_server do
+        assert_raise(RuntimeError) do
+          plugin.socket_create_tls('127.0.0.1', @port, insecure: true)
+        end
+      end
+
+      assert_equal 1, captured.size
+      assert_true captured.first.closed?
+    end
+
+    test 'closes socket when post-handshake verify_result is not OK' do
+      cert_path = File.join(CERT_DIR, 'cert.pem')
+      private_key_path = File.join(CERT_DIR, 'cert-key.pem')
+      plugin, captured = plugin_capturing_tcpsock
+      stub.any_instance_of(Fluent::PluginHelper::Socket::WrappedSocket::TLS).verify_result { 99 }
+
+      EchoTLSServer.new(@port, cert_path: cert_path, private_key_path: private_key_path).start do
+        assert_raise(RuntimeError) do
+          plugin.socket_create_tls('127.0.0.1', @port, fqdn: 'server.testing.fluentd.org', cert_paths: [cert_path])
+        end
+      end
+
+      assert_equal 1, captured.size
+      assert_true captured.first.closed?
+    end
+
+    test 'closes socket when post-handshake peer_cert is nil' do
+      cert_path = File.join(CERT_DIR, 'cert.pem')
+      private_key_path = File.join(CERT_DIR, 'cert-key.pem')
+      plugin, captured = plugin_capturing_tcpsock
+      stub.any_instance_of(Fluent::PluginHelper::Socket::WrappedSocket::TLS).peer_cert { nil }
+
+      EchoTLSServer.new(@port, cert_path: cert_path, private_key_path: private_key_path).start do
+        assert_raise(NoMethodError) do
+          plugin.socket_create_tls('127.0.0.1', @port, fqdn: 'server.testing.fluentd.org', cert_paths: [cert_path])
+        end
+      end
+
+      assert_equal 1, captured.size
+      assert_true captured.first.closed?
+    end
+
+    test 'preserves original exception if cleanup close fails' do
+      plugin, captured = plugin_capturing_tcpsock
+      stub.any_instance_of(Fluent::PluginHelper::Socket::WrappedSocket::TLS).connect do
+        raise OpenSSL::SSL::SSLError, 'handshake failed'
+      end
+      stub.any_instance_of(Fluent::PluginHelper::Socket::WrappedSocket::TLS).close do
+        raise IOError, 'close failed'
+      end
+
+      with_plain_tcp_server do
+        error = assert_raise(OpenSSL::SSL::SSLError) do
+          plugin.socket_create_tls('127.0.0.1', @port, insecure: true)
+        end
+        assert_equal 'handshake failed', error.message
+      end
+
+      assert_equal 1, captured.size
+      assert_true captured.first.closed?
+    end
+
+    test 'closes socket once on handshake failure without double-closing tcpsock' do
+      plugin = SocketHelperTestPlugin.new
+      captured = []
+      tls_close_calls = 0
+      tcp_close_calls = 0
+      stub.proxy(plugin).socket_create_tcp do |sock|
+        stub.proxy(sock).close do |r|
+          tcp_close_calls += 1
+          r
+        end
+        captured << sock
+        sock
+      end
+      stub.proxy(Fluent::PluginHelper::Socket::WrappedSocket::TLS).new do |tls_sock|
+        stub(tls_sock).connect { raise EOFError, 'eof' }
+        stub.proxy(tls_sock).close do |r|
+          tls_close_calls += 1
+          r
+        end
+        tls_sock
+      end
+
+      with_plain_tcp_server do
+        assert_raise(EOFError) do
+          plugin.socket_create_tls('127.0.0.1', @port, insecure: true)
+        end
+      end
+
+      assert_equal 1, tls_close_calls
+      assert_equal 1, tcp_close_calls # closed once by SSLSocket#close via sync_close = true
+      assert_equal 1, captured.size
+      assert_true captured.first.closed?
+    end
+
+    test 'successful TLS connection with connect_timeout remains open and usable' do
+      cert_path = File.join(CERT_DIR, 'cert.pem')
+      private_key_path = File.join(CERT_DIR, 'cert-key.pem')
+
+      EchoTLSServer.new(@port, cert_path: cert_path, private_key_path: private_key_path).start do
+        client = SocketHelperTestPlugin.new.socket_create_tls(
+          '127.0.0.1', @port,
+          fqdn: 'server.testing.fluentd.org',
+          cert_paths: [cert_path],
+          connect_timeout: 5
+        )
+        assert_false client.closed?
+        client.write('hello')
+        assert_equal 'hello', client.readpartial(100)
+        client.close
+        assert_true client.closed?
+      end
+    end
+  end
 end
