@@ -66,6 +66,46 @@ class BufferMetadataTest < Test::Unit::TestCase
       assert_equal(1, meta(n, "t", {b: 1}) <=> meta(n, "t", {a: 1}))
     end
 
+    data(timekey: [[1, "t", {a: "x"}], [2, "t", {a: "x"}]],
+         tag: [[1, "t1", {a: "x"}], [1, "t2", {a: "x"}]],
+         tag_only: [[nil, "t1", nil], [nil, "t2", nil]],
+         variables: [[1, "t", {a: "x"}], [1, "t", {a: "y"}]])
+    test 'hash depends on timekey, tag and variables' do |(a, b)|
+      assert_equal(meta(*a).hash, meta(*Marshal.load(Marshal.dump(a))).hash)
+      assert_not_equal(meta(*a).hash, meta(*b).hash)
+    end
+
+    test 'metadata whose seq was reset has the same hash as equal metadata' do
+      m = meta(1, "t", {a: "x"}).dup_next
+      m.hash
+      m.seq = 0
+
+      assert_equal(meta(1, "t", {a: "x"}).hash, m.hash)
+    end
+
+    data("timekey=" => [:timekey=, [2], [2, "t", {a: "x"}]],
+         "tag=" => [:tag=, ["t2"], [1, "t2", {a: "x"}]],
+         "variables=" => [:variables=, [{a: "y"}], [1, "t", {a: "y"}]],
+         "[:tag]=" => [:[]=, [:tag, "t2"], [1, "t2", {a: "x"}]],
+         "['tag']=" => [:[]=, ["tag", "t2"], [1, "t2", {a: "x"}]],
+         "[1]=" => [:[]=, [1, "t2"], [1, "t2", {a: "x"}]])
+    test 'metadata has the same hash as equal metadata after a field is changed' do |(setter, args, expected)|
+      m = meta(1, "t", {a: "x"})
+      m.hash
+      m.public_send(setter, *args)
+
+      assert_equal(meta(*expected), m)
+      assert_equal(meta(*expected).hash, m.hash)
+    end
+
+    test 'metadata can be found as a key of Hash after strings in variables are changed' do
+      m = meta(1, "t", {a: +"x"})
+      stage = {m => :chunk}
+      m.variables[:a] << "y"
+
+      assert_equal(:chunk, stage[m])
+    end
+
     test 'metadata can be sorted' do
       n = Time.now.to_i
       m0 = meta(nil, nil, nil)
