@@ -589,6 +589,81 @@ class RecordTransformerFilterTest < Test::Unit::TestCase
       }
     end
 
+    data('integer key' => ['${record["1"]}', 'int'],
+         'symbol key' => ['${record["sym"]}', 'symbol'],
+         'missing key' => ['${record["none"]}', nil],
+         'index' => ['${tag_parts[1]}', 'tag'],
+         'negative index' => ['${tag_parts[-2]}', 'test'],
+         'too large index' => ['${tag_parts[2]}', nil],
+         'too small index' => ['${tag_parts[-3]}', nil])
+    test 'keys and indexes of placeholders (enable_ruby no)' do |(placeholder, expected)|
+      d = create_driver(%[
+        <record>
+          foo #{placeholder}
+        </record>
+      ])
+      d.run { d.feed(@tag, @time, {1 => 'int', :sym => 'symbol', nil => 'nil'}) }
+      assert_equal([expected], d.filtered_records.map { |r| r['foo'] })
+      assert_equal(expected.nil?, d.logs.any? { |log| log.include?("unknown placeholder `#{placeholder}` found") })
+    end
+
+    test 'only the placeholders in the record map are prepared' do
+      expander = Fluent::Plugin::RecordTransformerFilter::PlaceholderExpander.new(log: Fluent::Test::TestLogger.new)
+      values = {'tag' => 'a.b', 'tag_parts' => ['a', 'b'], 'time' => 'now', 'record' => {'k' => 1, 'unused' => 2}}
+      expander.preprocess_map({'x-${tag}' => ['${tag_parts[-1]}', {'y' => 'v=${record["k"]}'}], 'z' => 1})
+
+      assert_equal({'${tag}' => 'a.b', '${tag_parts[-1]}' => 'b', '${record["k"]}' => 1}, expander.prepare_placeholders(values))
+    end
+
+    # Some third-party plugins use this class directly.
+    test 'all placeholders are prepared without #preprocess_map' do
+      expander = Fluent::Plugin::RecordTransformerFilter::PlaceholderExpander.new(log: Fluent::Test::TestLogger.new)
+      placeholders = expander.prepare_placeholders({'other' => 'x', 'tag_parts' => ['a'], 'record' => {'k' => 1}})
+
+      assert_equal({'${other}' => 'x', '${tag_parts[0]}' => 'a', '${tag_parts[-1]}' => 'a', '${record["k"]}' => 1}, placeholders)
+      assert_equal('x-1', expander.expand('${other}-${record["k"]}', placeholders))
+      assert_equal(Time.at(@time).to_s, expander.time_value(@time))
+    end
+
+    test 'expression is evaluated for each event (enable_ruby yes)' do
+      d = create_driver(%[
+        enable_ruby yes
+        <record>
+          upcase ${record["message"].upcase}
+          count ${@count = (@count || 0) + 1}
+          return ${return record["message"] if record["message"] == "b"; "not b"}
+          constant ${RECORD_TRANSFORMER_TEST ||= record["message"]}
+        </record>
+      ])
+      d.run { %w[a b].each { |message| d.feed(@tag, @time, {'message' => message}) } }
+      assert_equal([{'message' => 'a', 'upcase' => 'A', 'count' => 1, 'return' => 'not b', 'constant' => 'a'},
+                    {'message' => 'b', 'upcase' => 'B', 'count' => 2, 'return' => 'b', 'constant' => 'a'}], d.filtered_records)
+    end
+
+    test 'the last match does not remain in the next event (enable_ruby yes)' do
+      d = create_driver(%[
+        enable_ruby yes
+        <record>
+          user ${record["message"] && record["message"] =~ /user=(\\w+)/; $1}
+        </record>
+      ])
+      d.run { [{'message' => 'user=alice'}, {'other' => 1}].each { |record| d.feed(@tag, @time, record) } }
+      assert_equal(['alice', nil], d.filtered_records.map { |r| r['user'] })
+    end
+
+    test 'the last match is not shared between threads (enable_ruby yes)' do
+      d = create_driver(%[
+        enable_ruby yes
+        <record>
+          user ${record["message"] =~ /user=(\\w+)/; record["wait"].call; $1}
+        </record>
+      ])
+      feed = ->(user, wait) { d.instance.filter_stream(@tag, Fluent::OneEventStream.new(@time, {'message' => "user=#{user}", 'wait' => wait})).first[1]['user'] }
+      bob = nil
+      alice = feed.call('alice', -> { bob = Thread.new { feed.call('bob', -> {}) }.value })
+      assert_equal(['alice', 'bob'], [alice, bob])
+    end
+
     test 'expand fields starting with @ (enable_ruby no)' do
       config = %[
         enable_ruby no
