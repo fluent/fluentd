@@ -83,6 +83,8 @@ module Fluent
     # called by Agent to add new match pattern and collector
     def add_rule(pattern, collector)
       @match_rules << Rule.new(pattern, collector)
+      # cached results (including NoMatchMatch) may be stale now
+      @match_cache.clear
     end
 
     def add_metric_callbacks(caller_plugin_id, callback)
@@ -178,6 +180,11 @@ module Fluent
         end
         @keys << key
         collector
+      end
+
+      def clear
+        @map.clear
+        @keys.clear
       end
     end
 

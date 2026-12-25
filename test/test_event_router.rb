@@ -457,6 +457,15 @@ class EventRouterTest < ::Test::Unit::TestCase
         assert_equal 1, output.events[tag].size
         assert_equal 'v', output.events[tag].first['k']
       end
+
+      test 'matches a tag with a rule added after an earlier emit of the same tag' do
+        tag = 'test'
+        event_router.emit(tag, Engine.now, 'k' => 'v')
+        event_router.add_rule('test', output)
+        event_router.emit(tag, Engine.now, 'k' => 'v')
+
+        assert_equal 1, output.events.fetch(tag, []).size
+      end
     end
   end
 end
