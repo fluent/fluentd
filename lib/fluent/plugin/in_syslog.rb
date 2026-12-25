@@ -374,10 +374,17 @@ module Fluent::Plugin
       e.dup.exception(utf8_message.valid_encoding? ? utf8_message : e.message.dump)
     end
 
+    # Raising here would hide the emit error, and can close the connection.
+    def loggable_record(record)
+      JSON.generate(record)
+    rescue JSON::JSONError, EncodingError
+      record.inspect
+    end
+
     def emit(tag, time, record)
       router.emit(tag, time, record)
     rescue => e
-      log.error "syslog failed to emit", error: e, tag: tag, record: JSON.generate(record)
+      log.on_error { log.error "syslog failed to emit", error: loggable_error(e), tag: tag, record: loggable_record(record) }
     end
   end
 end

@@ -665,6 +665,40 @@ EOS
       assert_nothing_raised { JSON.generate(records.first) }
     end
 
+    # json 2.x accepts binary data that is valid UTF-8 and json 3.x refuses it,
+    # so only the ASCII part of that message is the same in the log.
+    data('ASCII' => ['cafe', '"message":"cafe"', true],
+         'invalid UTF-8' => ["a\xFFb", '"a\xFFb"', true],
+         'valid UTF-8' => ["café", '"caf', true],
+         'invalid UTF-8 without emit_unmatched_lines' => ["a\xFFb", '"a\xFFb"', false],
+         'valid UTF-8 without emit_unmatched_lines' => ["café", '"caf', false])
+    test 'log the emit error and keep reading when a message fails to be emitted' do |(message, logged_message, emit_unmatched_lines)|
+      port = unused_port(protocol: :tcp)
+      d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>", "emit_unmatched_lines #{emit_unmatched_lines}"].join("\n"))
+      router = d.instance.router
+      original_emit = router.method(:emit)
+      router.define_singleton_method(:emit) do |tag, time, record|
+        raise Fluent::Plugin::Buffer::BufferOverflowError, "refused: #{record['message']}" unless record['message'] == 'ok'
+        original_emit.call(tag, time, record)
+      end
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == 'fluent.error' }
+      d.run(expect_emits: 1, timeout: 10) do
+        # Plugin::Base#start copies the global setting, so turn it on after start.
+        d.instance.log.log_event_enabled = true
+        TCPSocket.open('127.0.0.1', port) do |s|
+          s.write("<6>Sep 10 00:00:00 localhost logger: #{message}\n#{syslog_ok}\n")
+          waiting(10) { sleep 0.1 until d.events.size >= 1 }
+        end
+      end
+
+      assert_equal(['ok'], d.events.map { |_tag, _time, record| record['message'] })
+      assert_equal(1, records.size)
+      assert_include(records.first['message'], 'syslog failed to emit error_class=Fluent::Plugin::Buffer::BufferOverflowError')
+      assert_include(records.first['record'], logged_message)
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
     # The regexp parser in regexp_parse has no priority support, so
     # message_handler runs the PRI regexp itself.
     test 'escape an invalid syslog message' do
