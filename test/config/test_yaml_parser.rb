@@ -55,6 +55,25 @@ class YamlParserTest < Test::Unit::TestCase
       assert_equal('dummy_arg', config.elements[0].arg)
     end
 
+    def test_dollar_arg_in_section_list
+      write_config "#{TMP_DIR}/test_dollar_arg_in_section_list.yaml", <<~EOS
+        config:
+          - match:
+              $tag: dummy_tag
+              $type: copy
+              store:
+                - $type: dummy_type_1
+                - $arg: ignore_error
+                  $type: dummy_type_2
+                - $arg: [ignore_if_prev_success, ignore_error]
+                  $type: dummy_type_3
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_dollar_arg_in_section_list.yaml")
+      stores = config.elements[0].elements('store')
+      assert_equal(['', 'ignore_error', 'ignore_if_prev_success,ignore_error'], stores.map(&:arg))
+      assert_equal([{ '@type' => 'dummy_type_1' }, { '@type' => 'dummy_type_2' }, { '@type' => 'dummy_type_3' }], stores.map(&:to_h))
+    end
+
     def test_embedded_ruby_code
       write_config "#{TMP_DIR}/test_embedded_ruby_code.yaml", <<~EOS
         config:
@@ -655,7 +674,8 @@ class YamlParserTest < Test::Unit::TestCase
             $type: copy
             store: &stores
               - $type: dummy_type_1
-              - $type: dummy_type_2
+              - $arg: ignore_error
+                $type: dummy_type_2
         - match:
             $tag: dummy_tag_2
             $type: copy
@@ -666,8 +686,8 @@ class YamlParserTest < Test::Unit::TestCase
     sources = config.elements('source')
     assert_equal(['dummy_source'] * 2, sources.map { |e| e['@type'] })
     assert_equal(['@dummy'] * 2, sources.map { |e| e['@label'] })
-    stores = config.elements('match').map { |e| e.elements('store').map { |s| s['@type'] } }
-    assert_equal([['dummy_type_1', 'dummy_type_2']] * 2, stores)
+    stores = config.elements('match').map { |e| e.elements('store').map { |s| [s['@type'], s.arg] } }
+    assert_equal([[['dummy_type_1', ''], ['dummy_type_2', 'ignore_error']]] * 2, stores)
   end
 
   def test_reuse_pipeline_with_include_by_alias
