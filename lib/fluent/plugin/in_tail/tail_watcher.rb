@@ -36,6 +36,7 @@ module Fluent::Plugin
         @io_handler = nil
         @io_handler_build = io_handler_build
         @metrics = metrics
+        @stat_file = nil
         @watchers = []
         @detached = false
         @close_pending = false
@@ -63,6 +64,7 @@ module Fluent::Plugin
       attr_accessor :unwatched  # This is used for removing position entry from PositionFile
       attr_reader :watchers
       attr_accessor :group_watcher
+      attr_writer :stat_file
 
       def read_bytes_limit_state
         @read_bytes_limit_state ||= IOHandler::ReadBytesLimitState.new
@@ -163,7 +165,7 @@ module Fluent::Plugin
         end
 
         begin
-          stat = Fluent::FileWrapper.stat(@path)
+          stat = @stat_file ? @stat_file.call(@path) : Fluent::FileWrapper.stat(@path)
         rescue Errno::ENOENT, Errno::EACCES
           # moved or deleted
           stat = nil

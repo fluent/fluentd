@@ -58,6 +58,8 @@ module Fluent::Plugin
       end
     end
 
+    class SymlinkRefusedError < StandardError; end
+
     def initialize
       super
       @paths = []
@@ -400,6 +402,7 @@ module Fluent::Plugin
       if (state = read_bytes_limit_state_for(target_info.path))
         tw.read_bytes_limit_state = state
       end
+      tw.stat_file = method(:stat_without_symlinks) unless @follow_symlinks
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
 
       if @enable_watch_timer
@@ -441,7 +444,11 @@ module Fluent::Plugin
 
       # The file might be rotated or removed after collecting paths, so check inode again here.
       begin
-        target_info.ino = Fluent::FileWrapper.stat(path).ino
+        # A path which became a link after it was listed is not watched.
+        stat = @follow_symlinks ? Fluent::FileWrapper.stat(path) : stat_without_symlinks(path)
+        return unless stat
+
+        target_info.ino = stat.ino
       rescue Errno::ENOENT, Errno::EACCES
         log.warn "stat() for #{path} failed. Continuing without tailing it."
         return
@@ -715,6 +722,7 @@ module Fluent::Plugin
         metrics: @metrics,
         max_line_size: @max_line_size,
       }
+      opts[:open_file] = method(:open_without_symlinks) unless @follow_symlinks
       unless @encoding.nil?
         if @from_encoding.nil?
           opts[:encoding] = @encoding
