@@ -5168,6 +5168,14 @@ class TailInputTest < Test::Unit::TestCase
         io&.close
       end
 
+      test "does not take a file with the same inode on another device as the opened file" do
+        File.binwrite("#{@watched}/app.log", "app 1\n")
+        named = File.lstat("#{@watched}/app.log")
+        io = flexmock(stat: flexmock(dev: named.dev + 1, ino: named.ino))
+
+        assert_false plugin.send(:same_file?, io, "#{@watched}/app.log")
+      end
+
       test "closes the opened file when the check refuses it" do
         FileUtils.mkdir_p("#{@watched}/app")
         File.binwrite("#{@watched}/app/app.log", "app 1\n")
