@@ -664,6 +664,65 @@ class FileBufferTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case 'chunks are written before start' do
+    setup do
+      @bufdir = File.expand_path('../../tmp/buffer_file', __FILE__)
+      FileUtils.rm_r @bufdir if File.exist?(@bufdir)
+      Fluent::Test.setup
+    end
+
+    teardown do
+      FileUtils.rm_rf @bufdir
+    end
+
+    def create_buffer
+      buffer = Fluent::Plugin::FileBuffer.new
+      buffer.owner = FluentPluginFileBufferTest::DummyOutputPlugin.new
+      buffer.configure(config_element('buffer', '', {'path' => File.join(@bufdir, 'testbuf.*.log')}))
+      buffer
+    end
+
+    def close_buffer(buffer)
+      buffer.stop; buffer.before_shutdown; buffer.shutdown; buffer.after_shutdown; buffer.close; buffer.terminate
+    end
+
+    test '#start keeps them and resumes only the other chunk files' do
+      old = create_buffer
+      old.start
+      old.write({metadata(tag: 'a') => ["old\n"]})
+      old.write({metadata(tag: 'b') => ["old\n"]}, enqueue: true)
+      close_buffer(old)
+
+      buffer = create_buffer
+      buffer.write({metadata(tag: 'a') => ["new\n"]})
+      buffer.write({metadata(tag: 'b') => ["new\n"]}, enqueue: true)
+      buffer.start
+
+      assert_equal({'a' => "new\n"}, buffer.stage.to_h { |m, chunk| [m.tag, chunk.read] })
+      assert_equal(
+        [['a', "old\n"], ['b', "new\n"], ['b', "old\n"]],
+        buffer.queue.map { |chunk| [chunk.metadata.tag, chunk.read] }.sort
+      )
+      assert_equal 4, buffer.stage_size
+      assert_equal 12, buffer.queue_size
+      assert_equal({'a' => 1, 'b' => 2}, buffer.queued_num.transform_keys(&:tag))
+    ensure
+      close_buffer(buffer)
+    end
+
+    test '#write creates directory for buffer chunks' do
+      buffer = create_buffer
+      assert_false File.exist?(@bufdir)
+
+      buffer.write({metadata(tag: 'a') => ["new\n"]})
+      buffer.start
+
+      assert_equal ["new\n"], buffer.stage.values.map(&:read)
+    ensure
+      close_buffer(buffer)
+    end
+  end
+
   sub_test_case 'there are some existing file chunks' do
     setup do
       @bufdir = File.expand_path('../../tmp/buffer_file', __FILE__)

@@ -253,4 +253,49 @@ class BufferedOutputOverflowTest < Test::Unit::TestCase
       assert{ logs.any?{|line| line.include?("no queued chunks to be dropped for drop_oldest_chunk") } }
     end
   end
+
+  # A plugin of the old configuration can emit to an output of the new configuration before it starts on graceful reload.
+  sub_test_case 'buffered output which has not started yet' do
+    def create_configured_output(hash)
+      @i = create_output()
+      @i.register(:format){|tag, time, record| "x" * 128 }
+      @flushed_tags = flushed_tags = []
+      @i.register(:write){|chunk| flushed_tags << chunk.metadata.tag }
+      @i.configure(config_element('ROOT','',{},[config_element('buffer','tag',{'flush_thread_interval' => 0.01, 'flush_thread_burst_interval' => 0.01}.merge(hash))]))
+    end
+
+    def emit_three_tags
+      3.times do |i|
+        @i.emit_events("tag#{i}", Fluent::ArrayEventStream.new([[event_time(), {"message" => "test"}]]))
+      end
+    end
+
+    data(
+      'overflow_action block' => {'flush_mode' => 'interval', 'flush_interval' => 1, 'total_limit_size' => 100, 'overflow_action' => 'block'},
+      'flush_mode immediate' => {'flush_mode' => 'immediate'},
+      'flush_mode interval' => {'flush_mode' => 'interval', 'flush_interval' => 1},
+    )
+    test '#emit_events does not block, and the events are flushed after start' do |hash|
+      create_configured_output(hash)
+      waiting(5) { emit_three_tags }
+
+      @i.start
+      @i.after_start
+      waiting(10) { sleep 0.1 until @flushed_tags.size >= 3 && @i.buffer.queue_size == 0 }
+
+      assert_equal ["tag0", "tag1", "tag2"], @flushed_tags.sort
+      assert_equal 0, @i.buffer.stage_size
+    end
+
+    data(
+      'throw_exception' => 'throw_exception',
+      'drop_oldest_chunk' => 'drop_oldest_chunk',
+    )
+    test '#emit_events respects total_limit_size with overflow_action' do |action|
+      create_configured_output({'flush_mode' => 'lazy', 'total_limit_size' => 100, 'overflow_action' => action})
+
+      assert_raise(Fluent::Plugin::Buffer::BufferOverflowError) { emit_three_tags }
+      assert_equal 1, @i.buffer.stage.size
+    end
+  end
 end

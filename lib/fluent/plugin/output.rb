@@ -380,6 +380,7 @@ module Fluent
           @buffer.configure(buffer_conf)
           keep_buffer_config_compat
           @buffer.enable_update_timekeys if @chunk_key_time
+          @buffer.ignore_total_limit_before_start = (@buffer_config.overflow_action == :block)
 
           @flush_at_shutdown = @buffer_config.flush_at_shutdown
           if @flush_at_shutdown.nil?
@@ -1061,6 +1062,7 @@ module Fluent
           when :throw_exception
             raise
           when :block
+            raise unless @buffer.started? # waiting never ends, because nothing is flushed before start
             log.debug "buffer.write is now blocking"
             until @buffer.storable?
               if self.stopped?
@@ -1526,7 +1528,8 @@ module Fluent
         return unless @buffer_config.flush_thread_count > 0
         # Without locks: it is rough but enough to select "next" writer selection
         @output_flush_thread_current_position = (@output_flush_thread_current_position + 1) % @buffer_config.flush_thread_count
-        state = @output_flush_threads[@output_flush_thread_current_position]
+        state = @output_flush_threads&.at(@output_flush_thread_current_position)
+        return unless state # not started yet. Flush threads check the queue after start.
         state.mutex.synchronize {
           if state.thread&.status # "run"/"sleep"/"aborting" or false(successfully stop) or nil(killed by exception)
             state.next_clock = 0
@@ -1547,6 +1550,7 @@ module Fluent
 
       def submit_flush_all
         return unless @buffer_config.flush_thread_count > 0
+        return unless @output_flush_threads # not started, so nothing can flush the queue
         while !@retry && @buffer.queued?
           submit_flush_once
           sleep @buffer_config.flush_thread_burst_interval

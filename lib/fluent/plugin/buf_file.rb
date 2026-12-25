@@ -145,6 +145,7 @@ module Fluent
         patterns.unshift @additional_resume_path if @additional_resume_path
         Dir.glob(escaped_patterns(patterns)) do |path|
           next unless File.file?(path)
+          next if @ids_written_before_start.include?(Fluent::Plugin::Buffer::FileChunk.unique_id_from_path(path))
 
           if owner.respond_to?(:buffer_config) && owner.buffer_config&.flush_at_shutdown
             # When `flush_at_shutdown` is `true`, the remaining chunk files during resuming are possibly broken
@@ -203,6 +204,7 @@ module Fluent
       end
 
       def generate_chunk(metadata)
+        FileUtils.mkdir_p File.dirname(@path), mode: @dir_permission unless started?
         # FileChunk generates real path with unique_id
         perm = @file_permission || system_config.file_permission
         chunk = Fluent::Plugin::Buffer::FileChunk.new(metadata, @path, :create, perm: perm, compress: @compress, decompression_size_limit: @decompression_size_limit)

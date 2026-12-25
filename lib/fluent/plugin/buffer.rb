@@ -183,6 +183,8 @@ module Fluent
       attr_reader :newest_timekey_metrics, :oldest_timekey_metrics
       # for tests
       attr_reader :stage, :queue, :dequeued, :queued_num
+      # Output sets this for `overflow_action block`, because nothing makes space in the buffer before it starts.
+      attr_writer :ignore_total_limit_before_start
 
       def initialize
         super
@@ -208,6 +210,8 @@ module Fluent
         @oldest_timekey_metrics = nil
         @timekeys = Hash.new(0)
         @enable_update_timekeys = false
+        @ignore_total_limit_before_start = false
+        @ids_written_before_start = []
         @mutex = Mutex.new
       end
 
@@ -284,14 +288,26 @@ module Fluent
       def start
         super
 
-        @stage, @queue = resume
-        @stage.each_pair do |metadata, chunk|
-          @stage_size_metrics.add(chunk.bytesize)
-        end
-        @queue.each do |chunk|
-          @queued_num[chunk.metadata] ||= 0
-          @queued_num[chunk.metadata] += 1
-          @queue_size_metrics.add(chunk.bytesize)
+        synchronize do
+          # On graceful reload, plugins of the old configuration can write chunks before this buffer starts.
+          # Keep them. Their sizes are already counted, and #resume must not load their files again.
+          @ids_written_before_start = (@stage.values + @queue).map(&:unique_id)
+          stage, queue = resume
+          stage.each_pair do |metadata, chunk|
+            if @stage.key?(metadata)
+              chunk.metadata.seq = 0 # metadata.seq should be 0 for counting @queued_num
+              queue << chunk.enqueued!
+            else
+              @stage[metadata] = chunk
+              @stage_size_metrics.add(chunk.bytesize)
+            end
+          end
+          queue.each do |chunk|
+            @queued_num[chunk.metadata] ||= 0
+            @queued_num[chunk.metadata] += 1
+            @queue_size_metrics.add(chunk.bytesize)
+          end
+          @queue = queue + @queue
         end
         update_timekeys
         log.debug "buffer started", instance: self.object_id, stage_size: @stage_size_metrics.get, queue_size: @queue_size_metrics.get
@@ -358,7 +374,7 @@ module Fluent
       # metadata_and_data MUST be a hash of { metadata => data }
       def write(metadata_and_data, format: nil, size: nil, enqueue: false)
         return if metadata_and_data.size < 1
-        raise BufferOverflowError, "buffer space has too many data" unless storable?
+        raise BufferOverflowError, "buffer space has too many data" unless storable? || (@ignore_total_limit_before_start && !started?)
 
         log.on_trace { log.trace "writing events into buffer", instance: self.object_id, metadata_size: metadata_and_data.size }
 

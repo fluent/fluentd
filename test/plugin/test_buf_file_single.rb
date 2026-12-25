@@ -601,6 +601,36 @@ class FileSingleBufferTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case 'chunks are written before start' do
+    def close_buffer(buffer)
+      buffer.stop; buffer.before_shutdown; buffer.shutdown; buffer.after_shutdown; buffer.close; buffer.terminate
+    end
+
+    test '#start keeps them and resumes only the other chunk files' do
+      FileUtils.rm_rf(@bufdir)
+      old = create_driver.instance.buffer
+      old.write({metadata(tag: 'a') => ["old\n"]})
+      old.write({metadata(tag: 'b') => ["old\n"]}, enqueue: true)
+      old.start
+      close_buffer(old)
+
+      buffer = create_driver.instance.buffer
+      buffer.write({metadata(tag: 'a') => ["new\n"]})
+      buffer.write({metadata(tag: 'b') => ["new\n"]}, enqueue: true)
+      buffer.start
+
+      assert_equal({'a' => "new\n"}, buffer.stage.to_h { |m, chunk| [m.tag, chunk.read] })
+      assert_equal(
+        [['a', "old\n"], ['b', "new\n"], ['b', "old\n"]],
+        buffer.queue.map { |chunk| [chunk.metadata.tag, chunk.read] }.sort
+      )
+      assert_equal 4, buffer.stage_size
+      assert_equal 12, buffer.queue_size
+    ensure
+      close_buffer(buffer)
+    end
+  end
+
   sub_test_case 'there are some existing file chunks' do
     setup do
       @c1id = Fluent::UniqueId.generate
