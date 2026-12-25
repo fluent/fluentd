@@ -66,6 +66,8 @@ module Fluent::Plugin
       @watcher_refresh_monitor = Monitor.new
       @pf = nil
       @ignore_list = []
+      @refused_symlinks = {}
+      @unchecked_paths = {}
       @shutdown_start_time = nil
       @metrics = nil
       @startup = true
@@ -125,6 +127,8 @@ module Fluent::Plugin
     config_param :path_timezone, :string, default: nil
     desc 'Follow inodes instead of following file names. Guarantees more stable delivery and allows to use * in path pattern with rotating files'
     config_param :follow_inodes, :bool, default: false
+    desc 'Follow symbolic links in path. If false, a link is followed only at the leading directories, before the first wildcard or time format, of the path that finds the file. If several paths find a file, the one with the fewest leading directories decides. Paths are compared after a relative path is joined to the current directory, without resolving `..`.'
+    config_param :follow_symlinks, :bool, default: true
     desc 'Maximum length of line. The longer line is just skipped.'
     config_param :max_line_size, :size, default: nil
 
@@ -422,6 +426,9 @@ module Fluent::Plugin
       end
 
       @tails[path] = tw
+      if @follow_symlinks && File.symlink?(path)
+        log.info "#{path} is a symbolic link. It is tailed because follow_symlinks is true."
+      end
       tw.ready_to_shutdown(@shutdown_start_time) if @shutdown_start_time
       tw.on_notify
     end
