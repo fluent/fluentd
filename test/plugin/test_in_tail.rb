@@ -5156,6 +5156,26 @@ class TailInputTest < Test::Unit::TestCase
         assert_raise(refused_error) { plugin.send(:open_without_symlinks, "#{@watched}/app/app.log") }
       end
 
+      data("the file" => ["app.log", true], "another file" => ["other.log", false], "a link to the file" => ["link.log", false])
+      test "tells whether a path is the opened file, without following a link" do |(name, same)|
+        File.binwrite("#{@watched}/app.log", "app 1\n")
+        File.binwrite("#{@watched}/other.log", "other 1\n")
+        symlink("#{@watched}/app.log", "#{@watched}/link.log") if name == "link.log"
+        io = Fluent::FileWrapper.open("#{@watched}/app.log")
+
+        assert_equal same, plugin.send(:same_file?, io, "#{@watched}/#{name}")
+      ensure
+        io&.close
+      end
+
+      test "does not take a file with the same inode on another device as the opened file" do
+        File.binwrite("#{@watched}/app.log", "app 1\n")
+        named = File.lstat("#{@watched}/app.log")
+        io = flexmock(stat: flexmock(dev: named.dev + 1, ino: named.ino))
+
+        assert_false plugin.send(:same_file?, io, "#{@watched}/app.log")
+      end
+
       test "closes the opened file when the check refuses it" do
         FileUtils.mkdir_p("#{@watched}/app")
         File.binwrite("#{@watched}/app/app.log", "app 1\n")
