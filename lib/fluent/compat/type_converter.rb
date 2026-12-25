@@ -69,7 +69,7 @@ module Fluent
           case type
           when 'time'
             require 'fluent/parser'
-            t_parser = Fluent::TextParser::TimeParser.new(format)
+            t_parser = Fluent::TextParser::TimeParser.new(format, infer_year: false)
             converters[name] = lambda { |v|
               Converters[type].call(v, t_parser)
             }
