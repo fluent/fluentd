@@ -199,22 +199,31 @@ module Fluent::Plugin
 
     # THIS CLASS MUST BE THREAD-SAFE
     class PlaceholderExpander
+      PLACEHOLDER_PATTERN = /(\${[^}]+}|__[A-Z_]+__)/
+      private_constant :PLACEHOLDER_PATTERN
+
       attr_reader :placeholders, :log
 
       def initialize(params)
         @log = params[:log]
         @auto_typecast = params[:auto_typecast]
+        @used_placeholders = nil
       end
 
       def time_value(time)
-        Time.at(time).to_s
+        Time.at(time).to_s if @used_placeholders.nil? || @used_placeholders.has_key?('${time}')
       end
 
+      # Find the placeholders in the record map, because preparing all of them for every event is costly.
       def preprocess_map(value, force_stringify = false)
+        @used_placeholders = find_placeholders(value).to_h { |placeholder| [placeholder, parse_placeholder(placeholder)] }.compact
         value
       end
 
       def prepare_placeholders(placeholder_values)
+        # Some third-party plugins use this class without #preprocess_map. They need all placeholders.
+        return prepare_used_placeholders(placeholder_values) if @used_placeholders
+
         placeholders = {}
 
         placeholder_values.each do |key, value|
@@ -248,13 +257,60 @@ module Fluent::Plugin
             return placeholders[single_placeholder_matched[1]]
           end
         end
-        str.gsub(/(\${[^}]+}|__[A-Z_]+__)/) {
+        str.gsub(PLACEHOLDER_PATTERN) {
           log_if_unknown_placeholder($1, placeholders)
           placeholders[$1]
         }
       end
 
       private
+
+      def find_placeholders(value)
+        case value
+        when String
+          value.scan(PLACEHOLDER_PATTERN).flatten
+        when Hash, Array
+          value.to_a.flatten.flat_map { |v| find_placeholders(v) }
+        else
+          []
+        end
+      end
+
+      # Returns the name of the placeholder value, and the index or the record key in it
+      def parse_placeholder(placeholder)
+        case placeholder
+        when /\A\${(tag|time|hostname)}\z/
+          [$1, nil]
+        when /\A\${(tag_parts|tag_prefix|tag_suffix)\[(0|-?[1-9]\d*)\]}\z/
+          [$1, $2.to_i]
+        when /\A\${(record)\["(.*)"\]}\z/m
+          [$1, $2]
+        end
+      end
+
+      def prepare_used_placeholders(placeholder_values)
+        placeholders = {}
+        stringified_record = nil
+
+        @used_placeholders.each do |placeholder, (name, key)|
+          value = placeholder_values[name]
+          case key
+          when nil
+            placeholders[placeholder] = value
+          when Integer
+            placeholders[placeholder] = value[key] if key.between?(-value.size, value.size - 1)
+          else
+            if value.has_key?(key)
+              placeholders[placeholder] = value[key]
+            else # Keys may not be strings
+              stringified_record ||= value.transform_keys(&:to_s)
+              placeholders[placeholder] = stringified_record[key] if stringified_record.has_key?(key)
+            end
+          end
+        end
+
+        placeholders
+      end
 
       def log_if_unknown_placeholder(placeholder, placeholders)
         unless placeholders.include?(placeholder)
@@ -332,8 +388,22 @@ module Fluent::Plugin
       end
 
       class CleanroomExpander
+        def initialize
+          @__methods__ = {}
+        end
+
         def expand(__str_to_eval__, tag, time, record, tag_parts, tag_prefix, tag_suffix, hostname)
-          instance_eval(__str_to_eval__)
+          __method_name__ = (@__methods__[__str_to_eval__] ||= __compile__(__str_to_eval__))
+          return instance_eval(__str_to_eval__) if __method_name__ == :__not_compiled__
+          __send__(__method_name__, tag, time, record, tag_parts, tag_prefix, tag_suffix, hostname)
+        end
+
+        # Compiling the expression for every event is costly.
+        # This defines a method, because a cached lambda would share $~ and $1 between events and threads.
+        def __compile__(__str_to_eval__)
+          instance_eval("def __expression_#{__str_to_eval__.object_id}__(tag, time, record, tag_parts, tag_prefix, tag_suffix, hostname); #{__str_to_eval__}\nend")
+        rescue SyntaxError
+          :__not_compiled__ # Some expressions, such as a constant assignment, are not allowed in a method
         end
 
         (Object.instance_methods).each do |m|
