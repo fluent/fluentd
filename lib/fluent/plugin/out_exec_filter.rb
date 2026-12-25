@@ -16,11 +16,12 @@
 require 'fluent/plugin/output'
 require 'fluent/env'
 require 'fluent/config/error'
-
-require 'json'
+require 'fluent/plugin/exec_log_util'
 
 module Fluent::Plugin
   class ExecFilterOutput < Output
+    include ExecLogUtil
+
     Fluent::Plugin.register_output('exec_filter', self)
 
     helpers :compat_parameters, :inject, :formatter, :parser, :extract, :child_process, :event_emitter
@@ -297,7 +298,7 @@ module Fluent::Plugin
           begin
             @parser.parse(line.chomp, &method(:on_record))
           rescue Fluent::Plugin::Parser::ParserError => e
-            log.warn "invalid line found", line: line, error: e
+            log.warn "invalid line found", line: loggable_message(line), error: loggable_error(e)
           end
         end
       else
@@ -313,7 +314,7 @@ module Fluent::Plugin
       router.emit(tag, time, record)
     rescue => e
       if @suppress_error_log_interval == 0 || Time.now.to_i > @next_log_time
-        log.error "exec_filter failed to emit", record: JSON.generate(record), error: e
+        log.error "exec_filter failed to emit", record: loggable_record(record), error: loggable_error(e)
         log.error_backtrace e.backtrace
         @next_log_time = Time.now.to_i + @suppress_error_log_interval
       end

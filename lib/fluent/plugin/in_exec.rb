@@ -15,10 +15,12 @@
 #
 
 require 'fluent/plugin/input'
-require 'json'
+require 'fluent/plugin/exec_log_util'
 
 module Fluent::Plugin
   class ExecInput < Fluent::Plugin::Input
+    include ExecLogUtil
+
     Fluent::Plugin.register_input('exec', self)
 
     helpers :compat_parameters, :extract, :parser, :child_process
@@ -107,7 +109,7 @@ module Fluent::Plugin
           begin
             @parser.parse(line.chomp, &method(:on_record))
           rescue Fluent::Plugin::Parser::ParserError => e
-            log.warn "invalid line found", line: line, error: e
+            log.warn "invalid line found", line: loggable_message(line), error: loggable_error(e)
           end
         end
       else
@@ -121,7 +123,7 @@ module Fluent::Plugin
       time ||= extract_time_from_record(record) || Fluent::EventTime.now
       router.emit(tag, time, record)
     rescue => e
-      log.error "exec failed to emit", tag: tag, record: JSON.generate(record), error: e
+      log.error "exec failed to emit", tag: tag && loggable_message(tag), record: loggable_record(record), error: loggable_error(e)
       router.emit_error_event(tag, time, record, e) if tag && time && record
     end
   end
