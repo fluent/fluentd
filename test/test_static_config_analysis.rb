@@ -80,6 +80,49 @@ class StaticConfigAnalysisTest < ::Test::Unit::TestCase
       assert_equal '@test', ret.labels[0].name
     end
 
+    data(
+      'same worker' => ['0', '0'],
+      'worker in a range' => ['0', '0-1'],
+      'range with one worker' => ['0-0', '1'],
+    )
+    test 'accepts the <worker> sections that are accepted at startup' do |(first, second)|
+      conf_data = <<-CONF
+<worker #{first}>
+  <source>
+    @type sample
+  </source>
+</worker>
+<worker #{second}>
+  <match>
+    @type stdout
+  </match>
+</worker>
+      CONF
+
+      c = Fluent::Config.parse(conf_data, '(test)', '(test_dir)', true)
+      ret = Fluent::StaticConfigAnalysis.call(c, workers: 2)
+      assert_equal [Fluent::Plugin::SampleInput], ret.inputs.map { |x| x.plugin.class }
+      assert_equal [Fluent::Plugin::StdoutOutput], ret.outputs.map { |x| x.plugin.class }
+    end
+
+    data(
+      'leading zero' => ['0-9', '010-11', [[*0..9], [10, 11]]],
+      'hexadecimal prefix in a range' => ['0-0x2', '1-3', [[0], [1, 2, 3]]],
+      'hexadecimal prefix' => ['0x0', '0x2', [[0], [0]]],
+    )
+    test 'reads worker ids in the same way as RootAgent' do |(first, second, ids)|
+      conf_data = <<-CONF
+<worker #{first}>
+</worker>
+<worker #{second}>
+</worker>
+      CONF
+
+      c = Fluent::Config.parse(conf_data, '(test)', '(test_dir)', true)
+      ret = Fluent::StaticConfigAnalysis.call(c, workers: 12)
+      assert_equal ids, ret.tree.map(&:ids)
+    end
+
     sub_test_case 'raises config error' do
       data(
         'empty' => ['', 'Missing worker id on <worker> directive'],
@@ -114,6 +157,24 @@ CONF
         c = Fluent::Config.parse(conf_data, '(test)', '(test_dir)', true)
         assert_raise(Fluent::ConfigError.new("specified worker_id<0> collisions is detected on <worker> directive. Available worker id(s): []")) do
           Fluent::StaticConfigAnalysis.call(c, workers: 2)
+        end
+      end
+
+      data(
+        'overlapping ranges' => ['0-2', '1-3', 'specified worker_id<1> collisions is detected on <worker> directive. Available worker id(s): [3]'],
+        'repeated range with one worker' => ['0-0', '0-0', 'specified worker_id<0> collisions is detected on <worker> directive. Available worker id(s): [1, 2, 3]'],
+      )
+      test 'when worker ranges overlap' do |(first, second, msg)|
+        conf_data = <<-CONF
+<worker #{first}>
+</worker>
+<worker #{second}>
+</worker>
+CONF
+
+        c = Fluent::Config.parse(conf_data, '(test)', '(test_dir)', true)
+        assert_raise(Fluent::ConfigError.new(msg)) do
+          Fluent::StaticConfigAnalysis.call(c, workers: 4)
         end
       end
 
