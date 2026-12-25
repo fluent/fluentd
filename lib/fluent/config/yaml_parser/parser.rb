@@ -40,6 +40,8 @@ module Fluent
         def config_build(config, indent: 0, root: false)
           sb = SectionBodyBuilder.new(indent, root: root)
           config.each do |c|
+            # A Hash may be used at several places by a YAML alias, so do not change the original.
+            c = c.dup
             if (lc = c.delete('label'))
               sb.add_section(label_build(lc, indent: indent))
             end
@@ -107,7 +109,7 @@ module Fluent
         def included_sections_build(config, section_builder, indent: 0)
           config.each_entry do |e|
             e.keys.each do |k|
-              cc = e.delete(k)
+              cc = e[k]
               case k
               when 'label'
                 section_builder.add_section(label_build(cc, indent: indent))
@@ -125,6 +127,7 @@ module Fluent
         end
 
         def section_build(name, config, indent: 0, arg: nil)
+          config = config.dup
           sb = SectionBodyBuilder.new(indent + @base_indent)
 
           if (v = config.delete('$type'))
@@ -153,6 +156,7 @@ module Fluent
                 sb.add_line(key, val)
               end
             elsif val.is_a?(Hash)
+              val = val.dup
               harg = val.delete('$arg')
               if harg.is_a?(Array)
                 # To prevent to generate invalid configuration for arg.
