@@ -109,7 +109,7 @@ module Fluent::Plugin
           begin
             @parser.parse(line.chomp, &method(:on_record))
           rescue Fluent::Plugin::Parser::ParserError => e
-            log.warn "invalid line found", line: line, error: e
+            log.warn "invalid line found", line: loggable_message(line), error: loggable_error(e)
           end
         end
       else

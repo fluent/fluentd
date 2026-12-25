@@ -669,4 +669,37 @@ class ExecFilterOutputTest < Test::Unit::TestCase
     assert_equal 1, log_events.size
     assert_nothing_raised { JSON.generate(log_events.first) }
   end
+
+  data(
+    "invalid UTF-8" => '\xFF\t2',
+    "valid UTF-8" => '\u3042\t\u3044',
+  )
+  test 'logs a non-ASCII line that fails to be parsed as valid JSON' do |line|
+    d = create_driver %[
+      command ruby -e 'STDOUT.sync = true; STDIN.gets; puts "2020-01-01\\t1", "#{line}", "2020-01-03\\t3"'
+      tag test
+      <format>
+        @type tsv
+        keys message
+      </format>
+      <parse>
+        @type tsv
+        keys t,k
+        time_key t
+        time_type string
+        time_format %Y-%m-%d
+      </parse>
+    ]
+
+    log_events = []
+    stub($log).log_event_enabled { true }
+    stub(Fluent::Engine).push_log_event { |tag, _time, record| log_events << record if tag == "fluent.warn" && record.key?("line") }
+    d.run(default_tag: 'input.test', expect_emits: 2, timeout: 10) do
+      d.feed(event_time("2011-01-02 13:14:15 +0900"), {"message" => "x"})
+    end
+
+    assert_equal [{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record }
+    assert_equal 1, log_events.size
+    assert_nothing_raised { JSON.generate(log_events.first) }
+  end
 end

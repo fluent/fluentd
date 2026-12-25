@@ -426,5 +426,31 @@ EOC
       assert_equal [logged_tag], log_events.map { |record| record["tag"] }
       assert_nothing_raised { JSON.generate(log_events.first) }
     end
+
+    data(
+      "invalid UTF-8" => ['\xFF\t2', '"\xFF\t2\n"'],
+      "valid UTF-8" => ['\u3042\t\u3044', "\u3042\t\u3044\n"],
+    )
+    test 'logs a non-ASCII line that fails to be parsed as valid JSON' do |(line, logged_line)|
+      d = create_driver %[
+        command ruby -e '$stdout.binmode; puts "2020-01-01\\t1", "#{line}", "2020-01-03\\t3"'
+        tag test
+        <parse>
+          @type tsv
+          keys t,k
+          time_key t
+          time_type string
+          time_format %Y-%m-%d
+        </parse>
+      ]
+      log_events = []
+      stub($log).log_event_enabled { true }
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| log_events << record if tag == "fluent.warn" && record.key?("line") }
+      d.run(expect_records: 2, timeout: 10)
+
+      assert_equal [{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record }
+      assert_equal [logged_line], log_events.map { |record| record["line"] }
+      assert_nothing_raised { JSON.generate(log_events.first) }
+    end
   end
 end
