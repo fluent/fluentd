@@ -166,25 +166,22 @@ module Fluent
       def initialize
         super
         @map = {}
-        @keys = []
       end
 
       def get(key)
-        if collector = @map[key]
+        # A lookup that started before #clear stores its result in the old map.
+        map = @map
+        if collector = map[key]
           return collector
         end
-        collector = @map[key] = yield
-        if @keys.size >= MATCH_CACHE_SIZE
-          # expire the oldest key
-          @map.delete @keys.shift
-        end
-        @keys << key
-        collector
+        collector = yield
+        # expire the oldest key
+        map.shift if map.size >= MATCH_CACHE_SIZE
+        map[key] = collector
       end
 
       def clear
-        @map.clear
-        @keys.clear
+        @map = {}
       end
     end
 
