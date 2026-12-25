@@ -188,6 +188,17 @@ class ParserTest < ::Test::Unit::TestCase
       end
     end
 
+    # A field can hold a time in the future, unlike the time of an event.
+    data(
+      'time format' => {'types' => 'due:time:%b %d %H:%M:%S'},
+      'mixed' => {'types' => 'due:time:mixed', 'time_format_fallbacks' => '%b %d %H:%M:%S,unixtime'},
+    )
+    test 'to parse time string without year as the current year' do |conf|
+      i = ExampleParser.new
+      i.configure(config_element('parse', '', conf))
+      assert_equal Time.now.year, Time.at(i.type_converters['due'].call('Dec 31 12:00:00').to_i).year
+    end
+
     test 'to parse time string in unix timestamp' do
       # "t4" => "time:unixtime",
       with_timezone("UTC+02") do # -0200

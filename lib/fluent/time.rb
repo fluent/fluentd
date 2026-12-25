@@ -187,13 +187,14 @@ module Fluent
         mod.include TimeParameters
       end
 
-      def time_parser_create(type: @time_type, format: @time_format, timezone: @timezone, force_localtime: false)
-        return MixedTimeParser.new(type, format, @localtime, timezone, @utc, force_localtime, @time_format_fallbacks) if type == :mixed
+      # infer_year: false is for values other than the time of an event, which can be in the future.
+      def time_parser_create(type: @time_type, format: @time_format, timezone: @timezone, force_localtime: false, infer_year: true)
+        return MixedTimeParser.new(type, format, @localtime, timezone, @utc, force_localtime, @time_format_fallbacks, infer_year: infer_year) if type == :mixed
         return NumericTimeParser.new(type) if type != :string
-        return TimeParser.new(format, true, nil) if force_localtime
+        return TimeParser.new(format, true, nil, infer_year: infer_year) if force_localtime
 
         localtime = @localtime && (timezone.nil? && !@utc)
-        TimeParser.new(format, localtime, timezone)
+        TimeParser.new(format, localtime, timezone, infer_year: infer_year)
       end
     end
 
@@ -215,7 +216,21 @@ module Fluent
   class TimeParser
     class TimeParseError < StandardError; end
 
-    def initialize(format = nil, localtime = true, timezone = nil)
+    YEAR_DIRECTIVES = %w[Y C y G g D F x c v s Q +].freeze
+    MONTH_DIRECTIVES = %w[b B h m].freeze
+    DAY_DIRECTIVES = %w[d e].freeze
+    # How far ahead of now a time without year can be, for wrong clocks and time zones
+    YEARLESS_TIME_TOLERANCE = 7 * 24 * 60 * 60
+    # How far ahead a time can be to get the next year. With 7 days, old lines from early January would get it too
+    NEXT_YEAR_TOLERANCE = 24 * 60 * 60
+
+    # Returns true if format has a month and a day but no year, like the one of RFC 3164.
+    def self.yearless_format?(format)
+      directives = format.scan(/%[-0^#_:]*\d*[EO]?([a-zA-Z%+])/).flatten
+      directives.intersect?(MONTH_DIRECTIVES) && directives.intersect?(DAY_DIRECTIVES) && !directives.intersect?(YEAR_DIRECTIVES)
+    end
+
+    def initialize(format = nil, localtime = true, timezone = nil, infer_year: true)
       if format.nil? && (timezone || !localtime)
         raise Fluent::ConfigError, "specifying timezone requires time format"
       end
@@ -262,7 +277,34 @@ module Fluent
                  end
                else ->(v){ Fluent::EventTime.parse(v) }
                end
+
+      if infer_year && format && self.class.yearless_format?(format)
+        @parse = with_inferred_year(@parse, TimeParser.new("%Y #{format}", localtime, timezone))
+      end
     end
+
+    # Takes the latest year that does not put the time in the future. The current year,
+    # which parse uses, is wrong for a time in December that is parsed in January.
+    def with_inferred_year(parse, parser_with_year)
+      ->(v){
+        time = parse.call(v)
+        now = Time.now
+        limit = now + YEARLESS_TIME_TOLERANCE
+        next_year_limit = now + NEXT_YEAR_TOLERANCE
+        # Parsing with a year can be much slower, so do it only when the year can differ.
+        next time if time.sec <= limit.to_i && time.sec > limit.to_i - 365 * 24 * 60 * 60
+
+        # A day later, because it can already be the next year in the time zone of v.
+        year = (limit + 24 * 60 * 60).year
+        current_year_sec = time.sec
+        year.downto(year - 2) do |y|
+          time = parser_with_year.parse("#{y} #{v}")
+          break if time.sec <= (time.sec > current_year_sec ? next_year_limit : limit).to_i
+        end
+        time
+      }
+    end
+    private :with_inferred_year
 
     # TODO: new cache mechanism using format string
     def parse(value)
@@ -476,7 +518,7 @@ module Fluent
   #  time_format_fallbacks %iso8601, unixtime
   #
   class MixedTimeParser < TimeParser # to include TimeParseError
-    def initialize(type, format = nil, localtime = nil, timezone = nil, utc = nil, force_localtime = nil, fallbacks = [])
+    def initialize(type, format = nil, localtime = nil, timezone = nil, utc = nil, force_localtime = nil, fallbacks = [], infer_year: true)
       @parsers = []
       fallbacks.unshift(format).each do |fallback|
         next unless fallback
@@ -485,10 +527,10 @@ module Fluent
           @parsers << NumericTimeParser.new(fallback, localtime, timezone)
         else
           if force_localtime
-            @parsers << TimeParser.new(fallback, true, nil)
+            @parsers << TimeParser.new(fallback, true, nil, infer_year: infer_year)
           else
             localtime = localtime && (timezone.nil? && !utc)
-            @parsers << TimeParser.new(fallback, localtime, timezone)
+            @parsers << TimeParser.new(fallback, localtime, timezone, infer_year: infer_year)
           end
         end
       end
