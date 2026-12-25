@@ -92,6 +92,11 @@ class EventRouterTest < ::Test::Unit::TestCase
       }
       assert_equal cache_size, num_called
     end
+
+    test "does not keep a result found before the cache is cleared" do
+      @match_cache.get('test') { @match_cache.clear; 'old' }
+      assert_equal 'new', @match_cache.get('test') { 'new' }
+    end
   end
 
   sub_test_case EventRouter::Pipeline do
@@ -456,6 +461,26 @@ class EventRouterTest < ::Test::Unit::TestCase
         assert_empty other_output.events
         assert_equal 1, output.events[tag].size
         assert_equal 'v', output.events[tag].first['k']
+      end
+    end
+
+    sub_test_case 'rule added after an emit' do
+      test 'matches a tag with a rule added after an earlier emit of the same tag' do
+        tag = 'test'
+        event_router.emit(tag, Engine.now, 'k' => 'v')
+        event_router.add_rule('test', output)
+        event_router.emit(tag, Engine.now, 'k' => 'v')
+
+        assert_equal 1, output.events.fetch(tag, []).size
+      end
+
+      test 'matches a tag emitted earlier through a caller scoped router' do
+        router = event_router.with_caller_plugin_id('input')
+        router.emit('test', Engine.now, 'k' => 'v')
+        event_router.add_rule('test', output)
+        router.emit('test', Engine.now, 'k' => 'v')
+
+        assert_equal 1, output.events.fetch('test', []).size
       end
     end
   end

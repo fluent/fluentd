@@ -83,6 +83,8 @@ module Fluent
     # called by Agent to add new match pattern and collector
     def add_rule(pattern, collector)
       @match_rules << Rule.new(pattern, collector)
+      # cached results (including NoMatchMatch) may be stale now
+      @match_cache.clear
     end
 
     def add_metric_callbacks(caller_plugin_id, callback)
@@ -164,20 +166,22 @@ module Fluent
       def initialize
         super
         @map = {}
-        @keys = []
       end
 
       def get(key)
-        if collector = @map[key]
+        # A lookup that started before #clear stores its result in the old map.
+        map = @map
+        if collector = map[key]
           return collector
         end
-        collector = @map[key] = yield
-        if @keys.size >= MATCH_CACHE_SIZE
-          # expire the oldest key
-          @map.delete @keys.shift
-        end
-        @keys << key
-        collector
+        collector = yield
+        # expire the oldest key
+        map.shift if map.size >= MATCH_CACHE_SIZE
+        map[key] = collector
+      end
+
+      def clear
+        @map = {}
       end
     end
 
