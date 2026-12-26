@@ -178,7 +178,9 @@ module Fluent
           until param.empty?
             if in_bracket
               if param[0] == "'" || param[0] == '"'
-                if i = param.index("']") || param.index('"]')
+                # Keep treating "] inside a single-quoted key as literal text.
+                single_end = param[0] == "'" && param.index("']")
+                if i = single_end || param.index(/['"]\]/)
                   raise Fluent::ConfigError, "Mismatched quotes. Invalid syntax: #{orig_param}" unless param[0] == param[i]
                   result << param[1..i - 1]
                   param = param[i + 2..-1]

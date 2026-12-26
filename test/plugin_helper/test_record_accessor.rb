@@ -23,6 +23,11 @@ class RecordAccessorHelperTest < Test::Unit::TestCase
       assert_equal ['key1', 'this.is.key3'], result
     end
 
+    test 'a quoted bracket boundary inside a single-quoted key' do
+      result = Fluent::PluginHelper::RecordAccessor::Accessor.parse_parameter(%q{$['left"]["right']})
+      assert_equal ['left"]["right'], result
+    end
+
     data('dot' => '$.key1.key2[0]',
          'bracket' => "$['key1']['key2'][0]",
          'bracket w/ double quotes' => '$["key1"]["key2"][0]')
@@ -55,6 +60,7 @@ class RecordAccessorHelperTest < Test::Unit::TestCase
          "whitespace char included key in dot notation" => "$.key[0].ke y",
          "empty keys with dot" => "$.",
          "empty keys with bracket" => "$[",
+         "mismatched quotes before another key" => %q{$["bad']['good"]},
          "mismatched quotes1" => "$['key1']['key2\"]",
          "mismatched quotes2" => '$["key1"]["key2\']')
     test 'invalid syntax' do |param|
@@ -134,7 +140,9 @@ class RecordAccessorHelperTest < Test::Unit::TestCase
     end
 
     data('bracket' => "$['key1'][0]['ke y2']",
-         'bracket w/ double quotes' => '$["key1"][0]["ke y2"]')
+         'bracket w/ double quotes' => '$["key1"][0]["ke y2"]',
+         'double then single quotes' => %q{$["key1"][0]['ke y2']},
+         'single then double quotes' => %q{$['key1'][0]["ke y2"]})
     test "nested keys ['key1', 0, 'ke y2']" do |param|
       r = {'key1' => [{'ke y2' => "value"}]}
       accessor = @d.record_accessor_create(param)
