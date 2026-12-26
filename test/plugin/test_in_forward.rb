@@ -858,6 +858,221 @@ class ForwardInputTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case 'logging warnings' do
+    def capture_warn_events(conf = base_config)
+      @d = d = create_driver(conf)
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == 'fluent.warn' }
+      d.run(shutdown: false) do
+        d.instance.log.log_event_enabled = true
+        yield d
+      end
+      records
+    end
+
+    data(
+      'valid UTF-8 bytes' => ["caf\xC3\xA9".b, 'café', Encoding::UTF_8],
+      'invalid UTF-8 bytes' => ["\xFF".b, "\xFF".b.dump, Encoding::ASCII_8BIT],
+      'invalid UTF-8 string' => ["\xFF".dup.force_encoding(Encoding::UTF_8), "\xFF".b.dump, Encoding::UTF_8],
+      'hash with invalid UTF-8 bytes' => [{'a' => ["\xFF".b]}, {'a' => ["\xFF".b.dump]}, nil],
+      'ASCII string' => ['broken string', 'broken string', Encoding::UTF_8],
+      'integer' => [10, 10, nil],
+    )
+    test 'log a broken chunk as valid JSON' do |(msg, logged_msg, encoding)|
+      records = capture_warn_events do |d|
+        d.instance.send(:on_message, msg, 100, DUMMY_SOCK)
+      end
+
+      assert_equal 0, @d.events.size
+      assert_equal 1, records.size
+      assert_equal logged_msg, records.first['msg']
+      assert_equal encoding, records.first['msg'].encoding if encoding
+      assert_include records.first['message'], 'incoming chunk is broken:'
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    data(
+      'chunk_size_limit with valid UTF-8 tag' => ['chunk_size_limit 1', "caf\xC3\xA9".b, 'café', Encoding::UTF_8, 0],
+      'chunk_size_limit with invalid UTF-8 tag' => ['chunk_size_limit 1', "tag\xFF".b, "tag\xFF".b.dump, Encoding::ASCII_8BIT, 0],
+      'chunk_size_warn_limit with valid UTF-8 tag' => ['chunk_size_warn_limit 1', "caf\xC3\xA9".b, 'café', Encoding::UTF_8, 1],
+      'chunk_size_warn_limit with invalid UTF-8 tag' => ['chunk_size_warn_limit 1', "tag\xFF".b, "tag\xFF".b.dump, Encoding::ASCII_8BIT, 1],
+    )
+    test 'log a chunk size warning with a binary tag as valid JSON' do |(limit_conf, tag, logged_tag, encoding, emitted)|
+      records = capture_warn_events(base_config + limit_conf) do |d|
+        d.instance.send(:on_message, [tag, [[1700000000, {'a' => 1}]]], 100, DUMMY_SOCK)
+      end
+
+      assert_equal emitted, @d.events.size
+      assert_equal 1, records.size
+      assert_equal logged_tag, records.first['tag']
+      assert_equal encoding, records.first['tag'].encoding
+      assert_include records.first['message'], 'Input chunk size is larger than'
+      assert_nothing_raised { JSON.generate(records.first) }
+      if emitted == 1
+        assert_equal [tag, tag.encoding], [@d.events.first[0], @d.events.first[0].encoding]
+      end
+    end
+
+    data(
+      'binary tag' => [
+        ["tag\xFF".b, true, {'a' => 1}],
+        ["tag\xFF".b.dump, true, {'a' => 1}],
+      ],
+      'hash time' => [
+        ['test.tag', {"t\xFF".b => 1}, {'a' => 1}],
+        ['test.tag', {"t\xFF".b.dump => 1}, {'a' => 1}],
+      ],
+      'String record' => [
+        ['test.tag', 1700000000, "rec\xFF".b],
+        ['test.tag', 1700000000, "rec\xFF".b.dump],
+      ],
+    )
+    test 'log a dropped Message event as valid JSON' do |(payload, logged)|
+      records = capture_warn_events do |d|
+        d.instance.send(:on_message, payload, 100, DUMMY_SOCK)
+      end
+
+      assert_equal 0, @d.events.size
+      assert_equal 1, records.size
+      event = records.first
+      assert_equal logged, [event['tag'], event['time'], event['record']]
+      assert_include event['message'], 'got invalid event and drop it:'
+      assert_nothing_raised { JSON.generate(event) }
+    end
+
+    test 'convert nested record keys and values in a dropped Message event' do
+      payload = ['test.tag', true, {"k\xFF".b => ["v\xFF".b, {'n' => "caf\xC3\xA9".b}], 'ok' => 1}]
+      records = capture_warn_events do |d|
+        d.instance.send(:on_message, payload, 100, DUMMY_SOCK)
+      end
+
+      assert_equal 0, @d.events.size
+      assert_equal 1, records.size
+      record = records.first['record']
+      assert_equal({"k\xFF".b.dump => ["v\xFF".b.dump, {'n' => 'café'}], 'ok' => 1}, record)
+      assert_equal Encoding::UTF_8, record["k\xFF".b.dump][1]['n'].encoding
+      assert_equal "v\xFF".b, payload[2]["k\xFF".b][0]
+      assert_equal Encoding::ASCII_8BIT, payload[2]["k\xFF".b][0].encoding
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    data(
+      'forward' => :forward,
+      'packed forward' => :packed_forward,
+    )
+    test 'log skipped Forward and PackedForward events as valid JSON' do |protocol|
+      record = {'a' => "\xFF".b}
+      entries = [["bad\xFF".b, record], [1700000000, {'ok' => 1}]]
+      if protocol == :forward
+        msg = ['test.tag', entries]
+      else
+        packed = ''.b
+        entries.each { |entry| packer(packed).write(entry).flush }
+        msg = ['test.tag', packed]
+      end
+      records = capture_warn_events do |d|
+        d.instance.send(:on_message, msg, 100, DUMMY_SOCK)
+      end
+
+      assert_equal [['test.tag', {'ok' => 1}]], @d.events.map { |tag, _time, record| [tag, record] }
+      assert_equal 1, records.size
+      event = records.first
+      assert_equal ['test.tag', "bad\xFF".b.dump, {'a' => "\xFF".b.dump}], [event['tag'], event['time'], event['record']]
+      assert_include event['message'], 'skip invalid event:'
+      assert_nothing_raised { JSON.generate(event) }
+      assert_equal "\xFF".b, record['a']
+    end
+
+    test 'emit a valid event with binary record values unchanged' do
+      record = {'a' => "caf\xC3\xA9".b, 'b' => "\xFF".b}
+      records = capture_warn_events do |d|
+        d.instance.send(:on_message, ['test.tag', 1700000000, record], 100, DUMMY_SOCK)
+      end
+
+      assert_empty records
+      assert_equal 1, @d.events.size
+      assert_equal ['test.tag', record], [@d.events.first[0], @d.events.first[2]]
+      assert_equal [Encoding::ASCII_8BIT, Encoding::ASCII_8BIT], [@d.events.first[2]['a'].encoding, @d.events.first[2]['b'].encoding]
+    end
+
+    data(
+      'Anonymous client disallowed' => [:anonymous, 'wrongkey', '', nil, 'Anonymous client disallowed'],
+      'Shared key mismatch' => [:shared_key, 'wrongkey', '', nil, 'Shared key mismatch'],
+      'Authentication failed' => [:user_auth, SHARED_KEY, "user\xFF".b, "user\xFF".b.dump, 'Authentication failed'],
+    )
+    test 'log authentication warning fields as valid JSON' do |(mode, key, username, logged_username, message)|
+      conf = if mode == :anonymous
+               base_config + %[
+                 <security>
+                   self_hostname localhost
+                   shared_key key
+                   allow_anonymous_source false
+                   <client>
+                     network 192.0.2.0/24
+                   </client>
+                 </security>
+               ]
+             else
+               config_auth
+             end
+      hostname = "host\xFF".b
+      salt = 'salt'
+      nonce = 'nonce'
+      digest = Digest::SHA512.new.update(salt).update(hostname).update(nonce).update(key).hexdigest
+      records = capture_warn_events(conf) do |d|
+        success, _reason, _shared_key = d.instance.check_ping(['PING', hostname, salt, digest, username, ''], '127.0.0.1', 'authsalt', nonce)
+        assert_false success
+      end
+
+      assert_equal 1, records.size
+      event = records.first
+      assert_include event['message'], message
+      assert_equal hostname.dump, event['hostname']
+      assert_equal logged_username, event['username']
+      assert_nothing_raised { JSON.generate(event) }
+    end
+
+    test 'do not convert received values when the warn level is disabled' do
+      @d = d = create_driver(base_config + %[
+        @log_level error
+        chunk_size_warn_limit 1
+        chunk_size_limit 100
+      ])
+      msg = "\xFF".b
+      tag = "tag\xFF".b
+      record_value = "\xFF".b
+      dumped = []
+      stub.proxy(msg).dump { |value| dumped << value; value }
+      stub.proxy(tag).dump { |value| dumped << value; value }
+      stub.proxy(record_value).dump { |value| dumped << value; value }
+
+      d.run(shutdown: false) do
+        d.instance.send(:on_message, msg, 10, DUMMY_SOCK)
+        d.instance.send(:on_message, [tag, [[1700000000, {'a' => 1}]]], 10, DUMMY_SOCK)
+        d.instance.send(:on_message, [tag, [[1700000000, {'a' => 1}]]], 101, DUMMY_SOCK)
+        d.instance.send(:on_message, ['test.tag', true, {'a' => record_value}], 0, DUMMY_SOCK)
+        d.instance.send(:on_message, ['test.tag', [['bad_time', {'a' => record_value}]]], 0, DUMMY_SOCK)
+      end
+
+      assert_empty dumped
+      assert_empty d.instance.log.logs
+    end
+
+    test 'do not convert authentication fields when the warn level is disabled' do
+      @d = d = create_driver(config_auth + '@log_level error')
+      hostname = "host\xFF".b
+      dumped = []
+      stub.proxy(hostname).dump { |value| dumped << value; value }
+      digest = Digest::SHA512.new.update('salt').update(hostname).update('nonce').update('wrongkey').hexdigest
+      success, reason, _shared_key = d.instance.check_ping(['PING', hostname, 'salt', digest, '', ''], '127.0.0.1', 'authsalt', 'nonce')
+
+      assert_false success
+      assert_equal 'shared_key mismatch', reason
+      assert_empty dumped
+      assert_empty d.instance.log.logs
+    end
+  end
+
   sub_test_case 'respond to required ack' do
     data(tcp: {
            options: {
