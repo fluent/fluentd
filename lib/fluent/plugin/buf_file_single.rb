@@ -166,7 +166,7 @@ module Fluent
         patterns.unshift @additional_resume_path if @additional_resume_path
         Dir.glob(escaped_patterns(patterns)) do |path|
           next unless File.file?(path)
-          next if @ids_written_before_start.include?(Fluent::Plugin::Buffer::FileSingleChunk.unique_id_and_key_from_path(path)&.first)
+          next if @files_written_before_start.include?(File.basename(path))
 
           if owner.respond_to?(:buffer_config) && owner.buffer_config&.flush_at_shutdown
             # When `flush_at_shutdown` is `true`, the remaining chunk files during resuming are possibly broken

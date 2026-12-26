@@ -211,7 +211,7 @@ module Fluent
         @timekeys = Hash.new(0)
         @enable_update_timekeys = false
         @ignore_total_limit_before_start = false
-        @ids_written_before_start = []
+        @files_written_before_start = Set.new
         @mutex = Mutex.new
       end
 
@@ -291,7 +291,10 @@ module Fluent
         synchronize do
           # On graceful reload, plugins of the old configuration can write chunks before this buffer starts.
           # Keep them. Their sizes are already counted, and #resume must not load their files again.
-          @ids_written_before_start = (@stage.values + @queue).map(&:unique_id)
+          # Compare file names: a buffer path can contain a part that looks like a chunk id.
+          if persistent?
+            @files_written_before_start = (@stage.values + @queue).to_set { |chunk| File.basename(chunk.path) }
+          end
           stage, queue = resume
           stage.each_pair do |metadata, chunk|
             if @stage.key?(metadata)

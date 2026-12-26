@@ -297,5 +297,24 @@ class BufferedOutputOverflowTest < Test::Unit::TestCase
       assert_raise(Fluent::Plugin::Buffer::BufferOverflowError) { emit_three_tags }
       assert_equal 1, @i.buffer.stage.size
     end
+
+    test '#before_shutdown returns when the first flush thread could not be created' do
+      create_configured_output({'flush_mode' => 'interval', 'flush_interval' => 1})
+      @i.define_singleton_method(:thread_create) { |_title, &_block| raise ThreadError, "can't create thread" }
+      assert_raise(ThreadError) { @i.start }
+      assert_equal [], @i.instance_variable_get(:@output_flush_threads)
+      @i.buffer.write({create_metadata(tag: 'queued') => ["queued\n"]}, enqueue: true)
+
+      begin
+        assert_nothing_raised do
+          waiting(5) { @i.before_shutdown }
+        end
+        assert_true @i.before_shutdown?
+      ensure
+        # Keep teardown from flushing a buffer this output can never flush.
+        @i.instance_variable_set(:@flush_at_shutdown, false)
+        @i.instance_variable_set(:@output_flush_threads, nil)
+      end
+    end
   end
 end

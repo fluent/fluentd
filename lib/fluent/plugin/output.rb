@@ -1550,7 +1550,7 @@ module Fluent
 
       def submit_flush_all
         return unless @buffer_config.flush_thread_count > 0
-        return unless @output_flush_threads # not started, so nothing can flush the queue
+        return if @output_flush_threads.nil? || @output_flush_threads.empty? # nothing can flush the queue
         while !@retry && @buffer.queued?
           submit_flush_once
           sleep @buffer_config.flush_thread_burst_interval

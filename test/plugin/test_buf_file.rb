@@ -675,10 +675,10 @@ class FileBufferTest < Test::Unit::TestCase
       FileUtils.rm_rf @bufdir
     end
 
-    def create_buffer
+    def create_buffer(filename = 'testbuf.*.log')
       buffer = Fluent::Plugin::FileBuffer.new
       buffer.owner = FluentPluginFileBufferTest::DummyOutputPlugin.new
-      buffer.configure(config_element('buffer', '', {'path' => File.join(@bufdir, 'testbuf.*.log')}))
+      buffer.configure(config_element('buffer', '', {'path' => File.join(@bufdir, filename)}))
       buffer
     end
 
@@ -706,6 +706,18 @@ class FileBufferTest < Test::Unit::TestCase
       assert_equal 4, buffer.stage_size
       assert_equal 12, buffer.queue_size
       assert_equal({'a' => 1, 'b' => 2}, buffer.queued_num.transform_keys(&:tag))
+    ensure
+      close_buffer(buffer)
+    end
+
+    test '#start does not load them again when the path has a part like a chunk id' do
+      buffer = create_buffer('testbuf.qa.*.log')
+      buffer.write({metadata(tag: 'a') => ["new\n"]})
+      buffer.write({metadata(tag: 'b') => ["new\n"]}, enqueue: true)
+      buffer.start
+
+      assert_equal ['a'], buffer.stage.keys.map(&:tag)
+      assert_equal ['b'], buffer.queue.map { |chunk| chunk.metadata.tag }
     ensure
       close_buffer(buffer)
     end
