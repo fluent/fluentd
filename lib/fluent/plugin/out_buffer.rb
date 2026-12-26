@@ -28,6 +28,12 @@ module Fluent::Plugin
       config_set_default :flush_interval, 10
     end
 
+    def configure(conf)
+      super
+      # #write emits the events again, so chunks always need the tag.
+      @chunk_key_tag = true
+    end
+
     def multi_workers_ready?
       true
     end

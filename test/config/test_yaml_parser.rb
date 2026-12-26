@@ -74,6 +74,29 @@ class YamlParserTest < Test::Unit::TestCase
       assert_equal([{ '@type' => 'dummy_type_1' }, { '@type' => 'dummy_type_2' }, { '@type' => 'dummy_type_3' }], stores.map(&:to_h))
     end
 
+    def test_dollar_arg_in_record_list
+      write_config "#{TMP_DIR}/test_dollar_arg_in_record_list.yaml", <<~EOS
+        config:
+          - filter:
+              $tag: dummy_tag
+              $type: record_transformer
+              record:
+                - &fields
+                  $arg: dummy_value
+                  dummy_key: dummy_value_2
+          - filter:
+              $tag: dummy_tag
+              $type: record_transformer
+              record: *fields
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_dollar_arg_in_record_list.yaml")
+      listed, single = config.elements('filter').map { |filter| filter.elements('record').first }
+      assert_equal('', listed.arg)
+      assert_equal({ '$arg' => 'dummy_value', 'dummy_key' => 'dummy_value_2' }, listed.to_h)
+      assert_equal('dummy_value', single.arg)
+      assert_equal({ 'dummy_key' => 'dummy_value_2' }, single.to_h)
+    end
+
     def test_embedded_ruby_code
       write_config "#{TMP_DIR}/test_embedded_ruby_code.yaml", <<~EOS
         config:

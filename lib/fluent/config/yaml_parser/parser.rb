@@ -150,7 +150,12 @@ module Fluent
             if val.is_a?(Array)
               if section?(val.first)
                 val.each do |v|
-                  sb.add_section(section_with_arg_build(key, v, indent: indent + @base_indent))
+                  if key == 'record'
+                    # Plugins such as record_transformer use `$arg` in a list of <record> sections as a field name.
+                    sb.add_section(section_build(key, v, indent: indent + @base_indent))
+                  else
+                    sb.add_section(section_with_arg_build(key, v, indent: indent + @base_indent))
+                  end
                 end
               else
                 sb.add_line(key, val)
