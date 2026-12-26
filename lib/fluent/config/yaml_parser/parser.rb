@@ -150,28 +150,37 @@ module Fluent
             if val.is_a?(Array)
               if section?(val.first)
                 val.each do |v|
-                  sb.add_section(section_build(key, v, indent: indent + @base_indent))
+                  if key == 'record'
+                    # Plugins such as record_transformer use `$arg` in a list of <record> sections as a field name.
+                    sb.add_section(section_build(key, v, indent: indent + @base_indent))
+                  else
+                    sb.add_section(section_with_arg_build(key, v, indent: indent + @base_indent))
+                  end
                 end
               else
                 sb.add_line(key, val)
               end
             elsif val.is_a?(Hash)
-              val = val.dup
-              harg = val.delete('$arg')
-              if harg.is_a?(Array)
-                # To prevent to generate invalid configuration for arg.
-                # "arg" should be String object and concatenated by ","
-                # when two or more objects are specified there.
-                sb.add_section(section_build(key, val, indent: indent + @base_indent, arg: harg&.join(',')))
-              else
-                sb.add_section(section_build(key, val, indent: indent + @base_indent, arg: harg))
-              end
+              sb.add_section(section_with_arg_build(key, val, indent: indent + @base_indent))
             else
               sb.add_line(key, val)
             end
           end
 
           SectionBuilder.new(name, sb, indent, arg)
+        end
+
+        def section_with_arg_build(name, config, indent: 0)
+          config = config.dup
+          arg = config.delete('$arg')
+          if arg.is_a?(Array)
+            # To prevent to generate invalid configuration for arg.
+            # "arg" should be String object and concatenated by ","
+            # when two or more objects are specified there.
+            section_build(name, config, indent: indent, arg: arg.join(','))
+          else
+            section_build(name, config, indent: indent, arg: arg)
+          end
         end
 
         def section?(value)

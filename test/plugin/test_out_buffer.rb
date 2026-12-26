@@ -51,4 +51,21 @@ class BufferOutputTest < Test::Unit::TestCase
 
     assert_equal [["test", time, record]], d.events
   end
+
+  test "#write keeps the tag when the chunk keys do not have it" do
+    d = create_driver(
+      config_element(
+        "ROOT", "", {},
+        [config_element("buffer", "time", {"@type" => "memory", "timekey" => "1h", "flush_mode" => "immediate"})]
+      )
+    )
+
+    time = event_time
+    d.run(expect_emits: 2) do
+      d.feed("test.a", time, {"message" => "a"})
+      d.feed("test.b", time, {"message" => "b"})
+    end
+
+    assert_equal [["test.a", time, {"message" => "a"}], ["test.b", time, {"message" => "b"}]], d.events
+  end
 end
