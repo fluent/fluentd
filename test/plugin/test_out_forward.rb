@@ -2316,4 +2316,48 @@ EOL
       assert_equal ['fresh', 'slow'], primary_received.sort
     end
   end
+  sub_test_case 'a chunk that cannot be read at flush time' do
+    # Records what reached the socket, and nothing else: the point of the test is
+    # the bytes on the wire, not whether a real peer accepts them.
+    class RecordingSocket
+      attr_reader :written
+
+      def initialize
+        @written = +''.b
+      end
+
+      def write_nonblock(data, exception: false)
+        @written << data.b
+        data.bytesize
+      end
+
+      def to_io
+        self
+      end
+    end
+
+    test 'leaves no partial message on the wire' do
+      d = create_driver(config + %[
+        <buffer>
+          @type memory
+        </buffer>
+      ])
+      node = d.instance.nodes.first
+      metadata = Fluent::Plugin::Buffer::Metadata.new(nil, nil, nil)
+      chunk = Fluent::Plugin::Buffer::MemoryChunk.new(metadata)
+      chunk.append(['a'])
+      chunk.commit
+      # The buffer file can go away, or become unreadable, between the flush
+      # being scheduled and the chunk being opened.
+      stub(chunk).open { raise Errno::ENOENT }
+
+      sock = RecordingSocket.new
+      assert_raise(Errno::ENOENT) do
+        node.send(:send_data_actual, sock, 'z.log', chunk)
+      end
+
+      assert_equal('', sock.written.unpack1('H*'),
+                   'a chunk that cannot be read must not put a truncated forward message on the wire')
+    end
+  end
 end
