@@ -523,12 +523,11 @@ EOS
 
   def compare_unmatched_lines_test_result(events, tests, options = {})
     events.each_index { |i|
-      tests[i]['expected'].each { |k,v|
-        assert_equal v, events[i][2][k], "No key <#{k}> in response or value mismatch"
-      }
+      expected = tests[i]['expected'].dup
+      expected['source_address'] = options[:address] if options[:address]
+      expected['source_hostname'] = options[:hostname] if options[:hostname]
+      assert_equal expected, events[i][2]
       assert_equal('syslog.unmatched', events[i][0], 'tag does not match syslog.unmatched') unless i==0
-      assert_equal(options[:address], events[i][2]['source_address'], 'response has no source_address or mismatch') if options[:address]
-      assert_equal(options[:hostname], events[i][2]['source_hostname'], 'response has no source_hostname or mismatch') if options[:hostname]
     }
   end
 
@@ -585,6 +584,59 @@ EOS
 
     assert_equal tests.size, d.events.size
     compare_unmatched_lines_test_result(d.events, tests, {address: address})
+  end
+
+  data(
+    'invalid syslog message' => [
+      '<ab>Sep 10 00:00:00 localhost logger: hello',
+      'invalid syslog message',
+      'unmatched_reason',
+      ['<parse>', '  @type syslog', '  with_priority false', '</parse>'],
+    ],
+    'failed to parse message' => ['hello world', 'failed to parse message', 'unmatched_reason', []],
+    'invalid syslog priority' => [
+      '<192>Sep 10 00:00:00 localhost logger: hello',
+      'invalid syslog priority',
+      'unmatched_reason',
+      [],
+    ],
+    'invalid input' => [
+      '<6>ZZZ v',
+      'invalid input',
+      'unmatched_reason',
+      [
+        '<parse>',
+        '  @type regexp',
+        '  expression /^(?<time>[^ ]*) (?<k>.*)$/',
+        '  time_key time',
+        '  time_format %Y-%m-%d',
+        '  with_priority false',
+        '</parse>',
+      ],
+    ],
+    'configured key name' => ['hello world', 'failed to parse message', 'reason', []],
+  )
+  def test_emit_unmatched_lines_with_reason_key(data)
+    message, reason, key, parse_conf = data
+    d = create_driver(([ipv4_config, 'emit_unmatched_lines true', "unmatched_reason_key #{key}"] + parse_conf).join("\n"))
+
+    d.run(expect_emits: 1) do
+      u = UDPSocket.new
+      u.connect('127.0.0.1', @port)
+      u.send(message, 0)
+    end
+
+    assert_equal(1, d.events.size)
+    assert_equal('syslog.unmatched', d.events[0][0])
+    assert_equal({'unmatched_line' => message, key => reason}, d.events[0][2])
+  end
+
+  def test_emit_unmatched_requires_reason
+    d = create_driver([ipv4_config, 'emit_unmatched_lines true', 'unmatched_reason_key unmatched_reason'].join("\n"))
+
+    assert_raise(ArgumentError) do
+      d.instance.send(:emit_unmatched, 'hello world', nil)
+    end
   end
 
   sub_test_case 'logging received data' do
