@@ -254,8 +254,8 @@ class SocketHelperTest < Test::Unit::TestCase
       yield
     ensure
       stop = true
-      server.close unless server.closed?
       thread&.join(1)
+      server.close unless server.closed?
       clients.each { |c| c.close unless c.closed? }
     end
 
