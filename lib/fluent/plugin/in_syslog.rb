@@ -298,7 +298,7 @@ module Fluent::Plugin
       record = {"unmatched_line" => data}
       record[@source_address_key] = sock.remote_addr if @source_address_key
       record[@source_hostname_key] = sock.remote_host if @source_hostname_key
-      emit("#{@tag}.unmatched", Fluent::EventTime.now, record)
+      emit("#{@tag}.unmatched", Fluent::EventTime.now, record, data)
     end
 
     def message_handler(data, sock)
@@ -344,7 +344,7 @@ module Fluent::Plugin
         record[@source_hostname_key] = sock.remote_host if @source_hostname_key
 
         tag = "#{@tag}.#{facility}.#{severity}"
-        emit(tag, time, record)
+        emit(tag, time, record, data)
       end
     rescue => e
       if @emit_unmatched_lines
@@ -375,16 +375,16 @@ module Fluent::Plugin
     end
 
     # Raising here would hide the emit error, and can close the connection.
-    def loggable_record(record)
+    def loggable_record(record, data)
       JSON.generate(record)
     rescue JSON::JSONError, EncodingError
-      record.inspect
+      loggable_message(data)
     end
 
-    def emit(tag, time, record)
+    def emit(tag, time, record, data)
       router.emit(tag, time, record)
     rescue => e
-      log.on_error { log.error "syslog failed to emit", error: loggable_error(e), tag: tag, record: loggable_record(record) }
+      log.on_error { log.error "syslog failed to emit", error: loggable_error(e), tag: tag, record: loggable_record(record, data) }
     end
   end
 end
