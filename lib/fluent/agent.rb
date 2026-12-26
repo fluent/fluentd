@@ -47,6 +47,7 @@ module Fluent
 
       @log = log
       @event_router = EventRouter.new(NoMatchMatch.new(log), self)
+      @event_router.agent = self
       @error_collector = nil
     end
 

@@ -96,6 +96,29 @@ class EventEmitterTest < Test::Unit::TestCase
     assert_equal Fluent::Engine.root_agent.event_router, router
   end
 
+  test 'get label router of own configuration, not Engine.root_agent' do
+    # During a graceful reload, Engine.root_agent is the new configuration
+    # while plugins of the old one are still running. A plugin that looks
+    # up a label at runtime must get the label of its own configuration.
+    own_root_agent = Fluent::RootAgent.new(log: $log)
+    own_root_agent.add_label('@own_config_label')
+    own_root_agent.add_label('@own_config_other')
+    Fluent::Engine.root_agent.add_label('@own_config_label')
+    Fluent::Engine.root_agent.add_label('@own_config_other')
+
+    d = Dummy.new
+    d.context_router = own_root_agent.event_router
+    assert_equal own_root_agent.find_label('@own_config_label').event_router,
+                 d.event_emitter_router('@own_config_label')
+    assert_equal own_root_agent.event_router, d.event_emitter_router('@ROOT')
+
+    # A plugin inside a <label> resolves labels through that label's root agent
+    d.context_router = own_root_agent.find_label('@own_config_label').event_router
+    assert_equal own_root_agent.find_label('@own_config_other').event_router,
+                 d.event_emitter_router('@own_config_other')
+    assert_equal own_root_agent.event_router, d.event_emitter_router('@ROOT')
+  end
+
   test '#router should return the root router by default' do
     stub(Fluent::Engine.root_agent).event_router { "root_event_router" }
     stub(Fluent::Engine.root_agent).source_only_router { "source_only_router" }
