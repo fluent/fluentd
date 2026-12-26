@@ -296,7 +296,7 @@ module Fluent::Plugin
 
     private
 
-    def emit_unmatched(data, sock, reason = nil)
+    def emit_unmatched(data, sock, reason)
       record = {"unmatched_line" => data}
       record[@unmatched_reason_key] = reason if @unmatched_reason_key
       record[@source_address_key] = sock.remote_addr if @source_address_key

@@ -631,6 +631,14 @@ EOS
     assert_equal({'unmatched_line' => message, key => reason}, d.events[0][2])
   end
 
+  def test_emit_unmatched_requires_reason
+    d = create_driver([ipv4_config, 'emit_unmatched_lines true', 'unmatched_reason_key unmatched_reason'].join("\n"))
+
+    assert_raise(ArgumentError) do
+      d.instance.send(:emit_unmatched, 'hello world', nil)
+    end
+  end
+
   sub_test_case 'logging received data' do
     regexp_parse = [
       '<parse>',
