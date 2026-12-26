@@ -98,11 +98,11 @@ class IntailLineFeederTest < Test::Unit::TestCase
 
   def create_feeder(tag:, tag_prefix: nil, tag_suffix: nil, path_key: nil,
                     emit_unmatched_lines: false, multiline_mode: false, parser: nil,
-                    parse_handler: nil, convert_handler: nil, flush_handler: nil)
+                    parse_handler: nil, convert_handler: nil, flush_handler: nil, log: nil)
     Fluent::Plugin::TailInput::LineFeeder.new(
       parser: parser || create_parser,
       router_provider: -> { @router },
-      log: $log,
+      log: log || $log,
       tag: tag,
       tag_prefix: tag_prefix,
       tag_suffix: tag_suffix,
@@ -544,6 +544,149 @@ class IntailLineFeederTest < Test::Unit::TestCase
 
         assert_raise(ArgumentError.new('from emit')) { file_feed.flush_buffer("a\n", tw) }
       end
+    end
+  end
+
+  sub_test_case 'logging invalid lines' do
+    def create_log(level: nil)
+      log = Fluent::Test::TestLogger.new
+      log.log_event_enabled = true
+      log.level = level if level
+      log
+    end
+
+    def log_event_records
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == 'fluent.warn' && record.key?('line') }
+      yield
+      records
+    end
+
+    def create_regexp_parser(expression)
+      Fluent::Plugin::PARSER_REGISTRY.lookup('regexp').new.tap { |parser|
+        parser.configure(config_element('parse', '', {
+          'expression' => expression,
+          'time_key' => 'time',
+          'time_format' => '%Y-%m-%d',
+        }))
+      }
+    end
+
+    def create_multiline_parser(firstline:, format1: '/^(?<key>\p{Alpha}+):(?<value>.*)/')
+      conf = { 'format1' => format1 }
+      conf['format_firstline'] = firstline if firstline
+      Fluent::Plugin::PARSER_REGISTRY.lookup('multiline').new.tap { |parser|
+        parser.configure(config_element('parse', '', conf))
+      }
+    end
+
+    test 'logs a valid UTF-8 line that fails time_format as valid JSON' do
+      log = create_log
+      line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>.*)$/'), log: log)
+      file_feed, tw = create_file_feed(line_feeder)
+      records = log_event_records do
+        assert_true(file_feed.feed_lines(["caf\xC3\xA9 bad\n".b, "2026-12-08 ok2\n".b], tw))
+      end
+
+      assert_equal([{ 'k' => 'ok2' }], emitted_records)
+      assert_equal(1, records.size)
+      assert_equal(["café bad", Encoding::UTF_8], [records.first['line'], records.first['line'].encoding])
+      assert_equal(Encoding::UTF_8, records.first['error'].encoding)
+      assert_include(records.first['error'], 'café')
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'logs a line with invalid UTF-8 bytes as valid JSON' do
+      log = create_log
+      line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>\p{Alpha}+)$/'), log: log)
+      file_feed, tw = create_file_feed(line_feeder)
+      records = log_event_records do
+        assert_true(file_feed.feed_lines(["caf\xE9 bad\n".b, "2026-12-08 ok\n".b], tw))
+      end
+
+      assert_equal([{ 'k' => 'ok' }], emitted_records)
+      assert_equal(1, records.size)
+      assert_equal("caf\xE9 bad".b.dump, records.first['line'])
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'logs the line when firstline? fails on an invalid line' do
+      log = create_log
+      parser = create_multiline_parser(firstline: '/^\p{Alpha}+:/')
+      line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: parser, log: log)
+      file_feed, tw = create_file_feed(line_feeder)
+      bad_line = "\xC6\xFC\xCB\xDC\xE9:2\n".b.dup.force_encoding(Encoding::EUC_JP)
+      good_lines = ["d:4\n", "e:5\n", "f:6\n"].map { |line| line.b.dup.force_encoding(Encoding::EUC_JP) }
+      records = log_event_records do
+        assert_true(file_feed.feed_lines([bad_line] + good_lines, tw))
+      end
+
+      assert_equal([{ 'key' => 'd', 'value' => '4' }, { 'key' => 'e', 'value' => '5' }], emitted_records)
+      assert_equal(1, records.size)
+      assert_true(records.first['line'].valid_encoding?)
+      assert_equal(bad_line.dump, records.first['line'])
+      assert_include(records.first['message'], 'invalid line found, dropping it and the buffered event')
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'logs a line that fails to be parsed as valid JSON when format_firstline is not set' do
+      log = create_log
+      parser = create_multiline_parser(firstline: nil)
+      line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: parser, log: log)
+      file_feed, tw = create_file_feed(line_feeder)
+      records = log_event_records do
+        assert_true(file_feed.feed_lines(["a:1\n".b, "caf\xE9:2\n".b, "c:3\n".b], tw))
+      end
+
+      assert_equal([{ 'key' => 'a', 'value' => '1' }, { 'key' => 'c', 'value' => '3' }], emitted_records)
+      assert_equal(1, records.size)
+      assert_equal("caf\xE9:2\n".b.dump, records.first['line'])
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'logs the buffered line as valid JSON when it fails to be flushed' do
+      log = create_log
+      parser = create_multiline_parser(firstline: '/^\w+:/')
+      line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: parser, log: log)
+      file_feed, tw = create_file_feed(line_feeder, flush_interval: 0)
+      records = log_event_records do
+        file_feed.feed_lines(["a:1\n".b, "b:2 caf\xE9\n".b], tw)
+        assert_nothing_raised { file_feed.on_notify(tw) }
+      end
+
+      assert_equal([{ 'key' => 'a', 'value' => '1' }], emitted_records)
+      assert_equal(1, records.size)
+      assert_equal("b:2 caf\xE9".b.dump, records.first['line'])
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'logs an ASCII line as before' do
+      log = create_log
+      line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>.*)$/'), log: log)
+      file_feed, tw = create_file_feed(line_feeder)
+      records = log_event_records do
+        assert_true(file_feed.feed_lines(["bad ok\n".b, "2026-12-08 ok2\n".b], tw))
+      end
+
+      assert_equal([{ 'k' => 'ok2' }], emitted_records)
+      assert_equal(1, records.size)
+      assert_equal(["bad ok".b, Encoding::ASCII_8BIT], [records.first['line'], records.first['line'].encoding])
+      assert_include(records.first['error'], 'invalid time format')
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'does not convert the line when the warn level is disabled' do
+      log = create_log(level: 'error')
+      line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>\p{Alpha}+)$/'), log: log)
+      file_feed, tw = create_file_feed(line_feeder)
+      line = "caf\xE9 bad\n".b
+      dumped = false
+      stub.proxy(line).dump { |dumped_line| dumped = true; dumped_line }
+
+      assert_true(file_feed.feed_lines([line], tw))
+
+      assert_false(dumped)
+      assert_empty(log.logs)
     end
   end
 

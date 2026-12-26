@@ -167,7 +167,7 @@ module Fluent::Plugin
             end
           }
         rescue => e
-          @log.warn 'invalid line found', file: tail_watcher.path, line: line, error: e.to_s
+          @log.on_warn { @log.warn 'invalid line found', file: tail_watcher.path, line: loggable_message(line), error: loggable_message(e.to_s) }
           @log.debug_backtrace(e.backtrace)
         end
       end
@@ -194,7 +194,7 @@ module Fluent::Plugin
             rescue ArgumentError, Encoding::CompatibilityError => e
               # The line can't be checked, so it is unknown whether it continues the
               # buffered event or starts a new one. Drop it together with the buffered event.
-              @log.warn 'invalid line found, dropping it and the buffered event', file: tail_watcher.path, line: line, error: e.to_s
+              @log.on_warn { @log.warn 'invalid line found, dropping it and the buffered event', file: tail_watcher.path, line: loggable_message(line), error: loggable_message(e.to_s) }
               @log.debug_backtrace(e.backtrace)
               lb = nil
               next
@@ -254,7 +254,7 @@ module Fluent::Plugin
         true
       rescue ArgumentError, Encoding::CompatibilityError => e
         raise if in_block
-        @log.warn 'invalid line found', file: tail_watcher.path, line: text, error: e.to_s
+        @log.on_warn { @log.warn 'invalid line found', file: tail_watcher.path, line: loggable_message(text), error: loggable_message(e.to_s) }
         @log.debug_backtrace(e.backtrace)
         false
       end
@@ -265,6 +265,16 @@ module Fluent::Plugin
         else
           @tag
         end
+      end
+
+      # in_tail reads lines as binary by default, and fluentd's own log events
+      # can go to outputs that make JSON, so bytes that are not valid UTF-8 must
+      # not stay in a log event field as they are.
+      def loggable_message(msg)
+        return msg if msg.ascii_only?
+
+        utf8_msg = msg.dup.force_encoding(Encoding::UTF_8)
+        utf8_msg.valid_encoding? ? utf8_msg : msg.dump
       end
     end
   end
