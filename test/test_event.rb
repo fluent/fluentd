@@ -456,6 +456,19 @@ module EventTest
       assert_equal 2, dupped.instance_eval{ @size }
     end
 
+    test 'dup of zstd compressed event stream which is already read' do
+      entries = ''
+      @times.zip(@records).each do |_time, record|
+        entries += compress([_time, record].to_msgpack, type: :zstd)
+      end
+      es = CompressedMessagePackEventStream.new(entries, nil, 2, compress: :zstd)
+      es.each {}
+
+      records = []
+      es.dup.each { |_time, record| records << record }
+      assert_equal @records, records
+    end
+
     test 'repeatable?' do
       assert_true @es.repeatable?
     end

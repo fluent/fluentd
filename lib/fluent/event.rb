@@ -301,6 +301,13 @@ module Fluent
       @compressed_data
     end
 
+    def dup
+      # Keep the compressed data and the compression type. @data may hold decompressed data after reading.
+      unpacked_records = @unpacked_records.map(&:dup) if @unpacked_times
+      self.class.new(@compressed_data.dup, nil, @size, unpacked_times: @unpacked_times, unpacked_records: unpacked_records,
+                     compress: @type, decompression_size_limit: @decompression_size_limit)
+    end
+
     private
 
     def ensure_decompressed!
