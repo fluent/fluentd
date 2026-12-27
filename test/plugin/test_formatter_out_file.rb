@@ -59,6 +59,13 @@ class OutFileFormatterTest < ::Test::Unit::TestCase
     end
   end
 
+  def test_float_time_uses_epoch_seconds_for_ruby_time
+    d = create_driver('time_type' => 'float')
+    time = Time.at(1700000000, 123456789, :nanosecond)
+    formatted = d.instance.format(tag, time, record)
+    assert_equal "1700000000.123456789\t#{tag}\t#{JSON.generate(record)}#{@default_newline}", formatted
+  end
+
   data("newline (LF)" => ["lf", "\n"],
        "newline (CRLF)" => ["crlf", "\r\n"])
   def test_format(data)
