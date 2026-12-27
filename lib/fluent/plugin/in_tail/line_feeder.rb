@@ -268,13 +268,15 @@ module Fluent::Plugin
       end
 
       # in_tail reads lines as binary by default, and fluentd's own log events
-      # can go to outputs that make JSON, so bytes that are not valid UTF-8 must
-      # not stay in a log event field as they are.
+      # can go to outputs that make JSON, so bytes that can't be converted to
+      # UTF-8 must not stay in a log event field as they are.
       def loggable_message(msg)
         return msg if msg.ascii_only?
 
-        utf8_msg = msg.dup.force_encoding(Encoding::UTF_8)
-        utf8_msg.valid_encoding? ? utf8_msg : msg.dump
+        text = msg.encoding == Encoding::ASCII_8BIT ? msg.dup.force_encoding(Encoding::UTF_8) : msg
+        text.encode(Encoding::UTF_8).valid_encoding? ? text : msg.dump
+      rescue EncodingError
+        msg.dump
       end
     end
   end

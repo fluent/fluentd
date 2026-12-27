@@ -660,6 +660,37 @@ class IntailLineFeederTest < Test::Unit::TestCase
       assert_nothing_raised { JSON.generate(records.first) }
     end
 
+    data('EUC-JP' => Encoding::EUC_JP,
+         'Shift_JIS' => Encoding::Shift_JIS)
+    test 'logs a line that is valid in the configured encoding as it is' do |encoding|
+      log = create_log
+      line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>.*)$/'), log: log)
+      file_feed, tw = create_file_feed(line_feeder)
+      records = log_event_records do
+        assert_true(file_feed.feed_lines(["日本 失敗\n".encode(encoding)], tw))
+      end
+
+      assert_equal(1, records.size)
+      assert_equal('日本 失敗'.encode(encoding), records.first['line'])
+      event = JSON.parse(JSON.generate(records.first))
+      assert_equal('日本 失敗', event['line'])
+      assert_include(event['error'], '日本')
+    end
+
+    test 'logs a line that has no UTF-8 conversion in the configured encoding as valid JSON' do
+      log = create_log
+      line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>.*)$/'), log: log)
+      file_feed, tw = create_file_feed(line_feeder)
+      line = "\x87\x40 bad".b.force_encoding(Encoding::Shift_JIS)
+      records = log_event_records do
+        assert_true(file_feed.feed_lines([line + "\n"], tw))
+      end
+
+      assert_equal(1, records.size)
+      assert_equal(line.dump, records.first['line'])
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
     test 'logs an ASCII line as before' do
       log = create_log
       line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>.*)$/'), log: log)
