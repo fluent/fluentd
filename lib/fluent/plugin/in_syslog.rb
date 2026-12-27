@@ -85,6 +85,8 @@ module Fluent::Plugin
     config_param :source_host_key, :string, default: 'source_host'.freeze
     desc 'Enable the option to emit unmatched lines.'
     config_param :emit_unmatched_lines, :bool, default: false
+    desc 'The field name of the reason why the line was unmatched.'
+    config_param :unmatched_reason_key, :string, default: nil
 
     desc 'The field name of hostname of sender.'
     config_param :source_hostname_key, :string, default: nil
@@ -294,8 +296,9 @@ module Fluent::Plugin
 
     private
 
-    def emit_unmatched(data, sock)
+    def emit_unmatched(data, sock, reason)
       record = {"unmatched_line" => data}
+      record[@unmatched_reason_key] = reason if @unmatched_reason_key
       record[@source_address_key] = sock.remote_addr if @source_address_key
       record[@source_hostname_key] = sock.remote_host if @source_hostname_key
       emit("#{@tag}.unmatched", Fluent::EventTime.now, record)
@@ -308,7 +311,7 @@ module Fluent::Plugin
         m = SYSLOG_REGEXP.match(data)
         unless m
           if @emit_unmatched_lines
-            emit_unmatched(data, sock)
+            emit_unmatched(data, sock, 'invalid syslog message')
           end
           log.on_warn { log.warn "invalid syslog message: #{data.dump}" }
           return
@@ -320,7 +323,7 @@ module Fluent::Plugin
       @parser.parse(text) do |time, record|
         unless time && record
           if @emit_unmatched_lines
-            emit_unmatched(data, sock)
+            emit_unmatched(data, sock, 'failed to parse message')
           end
           log.on_warn { log.warn "failed to parse message", data: loggable_message(data) }
           return
@@ -330,7 +333,7 @@ module Fluent::Plugin
         # RFC 5424 limits PRI to 0..191. A larger value has no facility.
         unless PRI_RANGE.cover?(pri)
           if @emit_unmatched_lines
-            emit_unmatched(data, sock)
+            emit_unmatched(data, sock, 'invalid syslog priority')
           end
           log.on_warn { log.warn "invalid syslog priority", data: loggable_message(data) }
           return
@@ -348,7 +351,7 @@ module Fluent::Plugin
       end
     rescue => e
       if @emit_unmatched_lines
-        emit_unmatched(data, sock)
+        emit_unmatched(data, sock, 'invalid input')
       end
       log.on_error { log.error "invalid input", data: loggable_message(data), error: loggable_error(e) }
       log.error_backtrace
