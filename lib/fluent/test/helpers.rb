@@ -40,7 +40,9 @@ EOT
 
       def event_time(str=nil, format: nil)
         if str
-          if format
+          if format && Fluent::TimeParser.yearless_format?(format)
+            Fluent::TimeParser.new(format).parse(str)
+          elsif format
             Fluent::EventTime.from_time(Time.strptime(str, format))
           else
             Fluent::EventTime.parse(str)

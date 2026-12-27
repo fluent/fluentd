@@ -59,7 +59,7 @@ class SyslogParserTest < ::Test::Unit::TestCase
   def test_parse_with_time_format2(param)
     @parser.configure('time_format' => '%Y-%m-%dT%H:%M:%SZ', 'parser_type' => param)
     @parser.instance.parse("#{Time.now.year}-03-03T10:14:29Z 192.168.0.1 fluentd[11111]: [error] Syslog test") { |time, record|
-      assert_equal(event_time('Mar 03 10:14:29', format: '%b %d %H:%M:%S'), time)
+      assert_equal(event_time("#{Time.now.year}-03-03 10:14:29"), time)
       assert_equal(@expected, record)
     }
     assert_equal('%Y-%m-%dT%H:%M:%SZ', @parser.instance.patterns['time_format'])
@@ -68,7 +68,7 @@ class SyslogParserTest < ::Test::Unit::TestCase
   def test_parse_with_time_format_rfc5424
     @parser.configure('time_format' => '%Y-%m-%dT%H:%M:%SZ', 'message_format' => 'rfc5424')
     @parser.instance.parse("#{Time.now.year}-03-03T10:14:29Z 192.168.0.1 fluentd 11111 - - [error] Syslog test") { |time, record|
-      assert_equal(event_time('Mar 03 10:14:29', format: '%b %d %H:%M:%S'), time)
+      assert_equal(event_time("#{Time.now.year}-03-03 10:14:29"), time)
       assert_equal(@expected.merge('host' => '192.168.0.1', 'msgid' => '-', 'extradata' => '-'), record)
     }
     assert_equal('%Y-%m-%dT%H:%M:%SZ', @parser.instance.patterns['time_format'])
