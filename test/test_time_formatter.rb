@@ -196,6 +196,32 @@ class TimeFormatterTest < ::Test::Unit::TestCase
     assert_equal("20140927 0000.000000000", formatter.format(time))
   end
 
+  data('%L' => ['%L', '111', '999'],
+       '%3L' => ['%3L', '111', '999'],
+       '%6L' => ['%6L', '111111', '999999'],
+       '%-L' => ['%-L', '111', '999'],
+       '%N' => ['%N', '111111111', '999999999'],
+       '%3N' => ['%3N', '111', '999'],
+       '%-N' => ['%-N', '111111111', '999999999'],
+       '%0^#_3N' => ['%0^#_3N', '111', '999'],
+       '%% before %3L' => ['%%%3L', '%111', '%999'])
+  def test_format_with_subsec_in_the_same_second(data)
+    format, first, second = data
+    formatter = Fluent::TimeFormatter.new(format, false, nil)
+    assert_equal(first, formatter.format(Fluent::EventTime.new(0, 111_111_111)))
+    assert_equal(second, formatter.format(Fluent::EventTime.new(0, 999_999_999)))
+  end
+
+  data('no subsec' => '%S',
+       'escaped %3L' => '%%3L',
+       'escaped %-N' => '%%-N',
+       'escaped twice' => '%%%%3N')
+  def test_format_without_subsec_is_cached_per_second(format)
+    formatter = Fluent::TimeFormatter.new(format, false, nil)
+    first = formatter.format(Fluent::EventTime.new(0, 111_111_111))
+    assert_same(first, formatter.format(Fluent::EventTime.new(0, 999_999_999)))
+  end
+
   # The Unix epoch used to match an empty cache slot, whose string is nil.
   def test_format_epoch
     formatter = Fluent::TimeFormatter.new(nil, false, nil)

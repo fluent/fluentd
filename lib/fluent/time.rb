@@ -413,7 +413,8 @@ module Fluent
       @tc2_str = nil
 
       strftime = format && (Strftime.new(format) rescue nil)
-      if format && format =~ /(^|[^%])(%%)*%L|(^|[^%])(%%)*%\d*N/
+      # %L and %N can have flags and a width. `%%` is an escaped percent.
+      if format && format =~ /(?<!%)(%%)*%[-0^#_]*\d*[LN]/
         define_singleton_method(:format, method(:format_with_subsec))
         define_singleton_method(:call, method(:format_with_subsec))
       else
