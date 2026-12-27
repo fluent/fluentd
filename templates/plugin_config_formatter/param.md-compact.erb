@@ -11,7 +11,7 @@ description = config[:desc]
 <%- if type == :enum -%>
   * Available values: <%= config[:list].join(", ") %>
 <%- end -%>
-<%- if default -%>
+<%- unless default.nil? -%>
   * Default value: `<%= default %>`.
 <%- end -%>
 <%- if alias_name -%>
