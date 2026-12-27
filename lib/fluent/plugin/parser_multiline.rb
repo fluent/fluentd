@@ -25,7 +25,7 @@ module Fluent
       desc 'Specify regexp pattern for start line of multiple lines'
       config_param :format_firstline, :string, default: nil
       desc 'Enable an option returning line as unmatched_line'
-      config_param :unmatched_lines, :string, default: nil
+      config_param :unmatched_lines, :bool, default: nil
 
       FORMAT_MAX_NUM = 20
 

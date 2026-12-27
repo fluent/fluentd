@@ -137,4 +137,15 @@ EOS
     parser.instance.parse(text) { |_, record| r << record }
     assert_equal [{ 'message_id' => '1' }, { 'unmatched_line' => 'message a'}], r
   end
+
+  def test_parse_unmatched_lines_false
+    parser = Fluent::Test::Driver::Parser.new(Fluent::Plugin::MultilineParser).configure(
+      'format1' => '/^message (?<message_id>\d)/',
+      'unmatched_lines' => 'false',
+    )
+    text = "message 1\nmessage a"
+    r = []
+    parser.instance.parse(text) { |_, record| r << record }
+    assert_equal [{ 'message_id' => '1' }, nil], r
+  end
 end
