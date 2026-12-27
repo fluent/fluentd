@@ -12,6 +12,15 @@ class MutexHashTest < ::Test::Unit::TestCase
   end
 
   sub_test_case 'synchronize' do
+    test 'yield a key once when the same key is passed twice' do
+      keys = []
+      Timeout.timeout(5) do
+        @counter_store_mutex.synchronize('key', 'key') { |_store, k| keys << k }
+      end
+
+      assert_equal ['key'], keys
+    end
+
     test "create new mutex values if keys don't exist" do
       keys = ['key', 'key1']
 
