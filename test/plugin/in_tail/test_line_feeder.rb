@@ -706,6 +706,24 @@ class IntailLineFeederTest < Test::Unit::TestCase
       assert_nothing_raised { JSON.generate(records.first) }
     end
 
+    test 'keeps reading when the parser raises an exception whose to_s is not a String' do
+      log = create_log
+      error_class = Class.new(StandardError) { def to_s = 42 }
+      parser = create_parser
+      stub(parser).parse do |text, &block|
+        raise error_class if text == 'bad'
+        block.call(Fluent::EventTime.now, { 'k' => text })
+      end
+      line_feeder = create_feeder(tag: 'tail', parser: parser, log: log)
+      file_feed, tw = create_file_feed(line_feeder)
+      records = log_event_records do
+        assert_true(file_feed.feed_lines(["bad\n".b, "ok\n".b], tw))
+      end
+
+      assert_equal([{ 'k' => 'ok' }], emitted_records)
+      assert_equal([['bad', 42]], records.map { |record| record.values_at('line', 'error') })
+    end
+
     test 'does not convert the line when the warn level is disabled' do
       log = create_log(level: 'error')
       line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>\p{Alpha}+)$/'), log: log)

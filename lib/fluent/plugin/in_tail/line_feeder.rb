@@ -271,6 +271,7 @@ module Fluent::Plugin
       # can go to outputs that make JSON, so bytes that can't be converted to
       # UTF-8 must not stay in a log event field as they are.
       def loggable_message(msg)
+        return msg unless msg.is_a?(String)
         return msg if msg.ascii_only?
 
         text = msg.encoding == Encoding::ASCII_8BIT ? msg.dup.force_encoding(Encoding::UTF_8) : msg
