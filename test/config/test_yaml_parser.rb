@@ -97,6 +97,29 @@ class YamlParserTest < Test::Unit::TestCase
       assert_equal({ 'dummy_key' => 'dummy_value_2' }, single.to_h)
     end
 
+    def test_dollar_arg_in_buffer_list
+      write_config "#{TMP_DIR}/test_dollar_arg_in_buffer_list.yaml", <<~EOS
+        config:
+          - match:
+              $tag: dummy_tag
+              $type: dummy_type
+              buffer:
+                - &buffer
+                  $arg: time
+                  timekey: 1h
+          - match:
+              $tag: dummy_tag
+              $type: dummy_type
+              buffer: *buffer
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_dollar_arg_in_buffer_list.yaml")
+      listed, single = config.elements('match').map { |match| match.elements('buffer').first }
+      assert_equal('', listed.arg)
+      assert_equal({ '$arg' => 'time', 'timekey' => '1h' }, listed.to_h)
+      assert_equal('time', single.arg)
+      assert_equal({ 'timekey' => '1h' }, single.to_h)
+    end
+
     def test_embedded_ruby_code
       write_config "#{TMP_DIR}/test_embedded_ruby_code.yaml", <<~EOS
         config:

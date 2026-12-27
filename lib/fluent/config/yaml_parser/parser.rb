@@ -150,8 +150,9 @@ module Fluent
             if val.is_a?(Array)
               if section?(val.first)
                 val.each do |v|
-                  if key == 'record'
+                  if key == 'record' || key == 'buffer'
                     # Plugins such as record_transformer use `$arg` in a list of <record> sections as a field name.
+                    # Using `$arg` in a list of <buffer> sections would change the chunk keys of existing configurations.
                     sb.add_section(section_build(key, v, indent: indent + @base_indent))
                   else
                     sb.add_section(section_with_arg_build(key, v, indent: indent + @base_indent))
