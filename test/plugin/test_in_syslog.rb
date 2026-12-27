@@ -736,6 +736,26 @@ EOS
       assert_nothing_raised { JSON.generate(records.first) }
     end
 
+    test 'log the emit error and keep reading when an output raises UnrecoverableError with another exception' do
+      port = unused_port(protocol: :tcp)
+      d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>", "emit_unmatched_lines true"].join("\n"))
+      router = d.instance.router
+      original_emit = router.method(:emit)
+      router.define_singleton_method(:emit) do |tag, time, record|
+        raise Fluent::UnrecoverableError, RuntimeError.new('refused') unless record['message'] == 'ok'
+        original_emit.call(tag, time, record)
+      end
+      d.run(expect_emits: 1, timeout: 10) do
+        TCPSocket.open('127.0.0.1', port) do |s|
+          s.write("<6>Sep 10 00:00:00 localhost logger: cafe\n#{syslog_ok}\n")
+          waiting(10) { sleep 0.1 until d.events.size >= 1 }
+        end
+      end
+
+      assert_equal(['ok'], d.events.map { |_tag, _time, record| record['message'] })
+      assert_equal(1, d.logs.count { |line| line.include?('syslog failed to emit error_class=Fluent::UnrecoverableError') })
+    end
+
     # The regexp parser in regexp_parse has no priority support, so
     # message_handler runs the PRI regexp itself.
     test 'escape an invalid syslog message' do
