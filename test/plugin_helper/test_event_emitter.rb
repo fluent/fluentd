@@ -96,10 +96,11 @@ class EventEmitterTest < Test::Unit::TestCase
     assert_equal Fluent::Engine.root_agent.event_router, router
   end
 
-  test 'get label router of own configuration, not Engine.root_agent' do
-    # During a graceful reload, Engine.root_agent is the new configuration
-    # while plugins of the old one are still running. A plugin that looks
-    # up a label at runtime must get the label of its own configuration.
+  test 'get label router of own configuration while Engine.root_agent is not configured' do
+    # While a graceful reload configures the new root agent, its labels can
+    # still have no <match>, so a plugin that looks up a label at runtime
+    # must get the label of its own configuration. Once the new root agent
+    # is configured, the lookup uses Engine.root_agent as before.
     own_root_agent = Fluent::RootAgent.new(log: $log)
     own_root_agent.add_label('@own_config_label')
     own_root_agent.add_label('@own_config_other')

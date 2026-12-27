@@ -66,21 +66,16 @@ module Fluent
       end
       private :event_emitter_wrap_router
 
-      # The root agent of the configuration this plugin belongs to.
-      # During a graceful reload, Engine.root_agent already points to the
-      # new configuration while plugins of the old one are still running,
-      # so resolving labels through it would send their events to labels
-      # that may not be configured or started yet.
+      # While a graceful reload configures the new root agent, its labels can
+      # still have no <match>. Until that ends, use the root agent of the
+      # configuration this plugin belongs to.
       def event_emitter_root_agent
+        root_agent = Engine.root_agent
+        return root_agent if root_agent.configured?
+
         agent = context_router.agent if context_router.respond_to?(:agent)
 
-        if agent.respond_to?(:find_label)
-          agent
-        elsif agent.respond_to?(:root_agent) && agent.root_agent
-          agent.root_agent
-        else
-          Engine.root_agent
-        end
+        agent&.root_agent || Engine.root_agent
       end
       private :event_emitter_root_agent
 

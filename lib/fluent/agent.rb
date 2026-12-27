@@ -58,6 +58,11 @@ module Fluent
     attr_reader :event_router
     attr_reader :error_collector
 
+    # RootAgent and Label override this.
+    def root_agent
+      nil
+    end
+
     def configure(conf)
       super
 
