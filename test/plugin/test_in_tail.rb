@@ -3429,6 +3429,29 @@ class TailInputTest < Test::Unit::TestCase
 
     data(flat: MULTILINE_CONFIG,
          parse: PARSE_MULTILINE_CONFIG)
+    def test_multiline_with_emit_unmatched_lines_false(data)
+      config = data + config_element("", "", { "emit_unmatched_lines" => "false" })
+      Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "wb") { |f| }
+
+      d = create_driver(config)
+      d.run(expect_emits: 1) do
+        Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "ab") { |f|
+          f.puts "f test1"
+          f.puts "s test2"
+          f.puts "f test3"
+          f.puts "s"
+          f.puts "s test4"
+        }
+      end
+
+      events = d.events
+      assert_equal(2, events.length)
+      assert_equal({"message1" => "test2", "message2" => "test3"}, events[0][2])
+      assert_equal({"message1" => "test4"}, events[1][2])
+    end
+
+    data(flat: MULTILINE_CONFIG,
+         parse: PARSE_MULTILINE_CONFIG)
     def test_multiline_flush_buffer_with_emit_unmatched_lines_and_path_key(data)
       config = data + config_element("", "", { "emit_unmatched_lines" => true, "path_key" => "path" })
       Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "wb") { |f| }
@@ -5154,6 +5177,26 @@ class TailInputTest < Test::Unit::TestCase
         flexstub(plugin).should_receive(:same_file?).and_return(same)
 
         assert_raise(refused_error) { plugin.send(:open_without_symlinks, "#{@watched}/app/app.log") }
+      end
+
+      data("the file" => ["app.log", true], "another file" => ["other.log", false], "a link to the file" => ["link.log", false])
+      test "tells whether a path is the opened file, without following a link" do |(name, same)|
+        File.binwrite("#{@watched}/app.log", "app 1\n")
+        File.binwrite("#{@watched}/other.log", "other 1\n")
+        symlink("#{@watched}/app.log", "#{@watched}/link.log") if name == "link.log"
+        io = Fluent::FileWrapper.open("#{@watched}/app.log")
+
+        assert_equal same, plugin.send(:same_file?, io, "#{@watched}/#{name}")
+      ensure
+        io&.close
+      end
+
+      test "does not take a file with the same inode on another device as the opened file" do
+        File.binwrite("#{@watched}/app.log", "app 1\n")
+        named = File.lstat("#{@watched}/app.log")
+        io = flexmock(stat: flexmock(dev: named.dev + 1, ino: named.ino))
+
+        assert_false plugin.send(:same_file?, io, "#{@watched}/app.log")
       end
 
       test "closes the opened file when the check refuses it" do

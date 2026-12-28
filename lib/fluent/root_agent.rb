@@ -85,12 +85,17 @@ module Fluent
       @source_only_mode = SourceOnlyMode.new(system_config.with_source_only, start_in_parallel)
       @source_only_buffer_agent = nil
       @enable_input_metrics = system_config.enable_input_metrics
+      @configured = false
 
       suppress_interval(system_config.emit_error_log_interval) unless system_config.emit_error_log_interval.nil?
     end
 
     attr_reader :inputs
     attr_reader :labels
+
+    def root_agent
+      self
+    end
 
     def source_only_router
       raise "[BUG] 'RootAgent#source_only_router' should not be called when 'with_source_only' is false" unless @source_only_mode.enabled?
@@ -196,6 +201,12 @@ module Fluent
           add_source(type, e)
         }
       end
+
+      @configured = true
+    end
+
+    def configured?
+      @configured
     end
 
     def setup_error_label(e)

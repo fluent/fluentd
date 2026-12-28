@@ -295,6 +295,18 @@ CONF
     end
   end
 
+  sub_test_case 'with invalid --log-rotate-age' do
+    test 'shows the valid values' do
+      conf_path = create_conf_file('empty.conf', "")
+      assert File.exist?(conf_path)
+
+      assert_fluentd_fails_to_start(
+        create_cmdline(conf_path, '--log-rotate-age', 'foo'),
+        'error: log-rotate-age should be daily, weekly, monthly or a number',
+      )
+    end
+  end
+
   data("short" => ["-d", "worker.pid"],
        "attached" => ["-dworker.pid"],
        "long" => ["--daemon", "worker.pid"],
