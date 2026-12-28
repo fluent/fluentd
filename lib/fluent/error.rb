@@ -19,6 +19,13 @@ module Fluent
     def initialize(error_message = nil)
       super(error_message || "an unrecoverable error occurs in Fluentd process")
     end
+
+    def to_s
+      super
+    rescue
+      # The given error may not be convertible to a String.
+      "an unrecoverable error occurs in Fluentd process"
+    end
   end
 
   class InvalidRootDirectory < UnrecoverableError

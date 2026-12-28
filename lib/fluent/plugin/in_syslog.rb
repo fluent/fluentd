@@ -372,6 +372,9 @@ module Fluent::Plugin
       utf8_message = e.message.dup.force_encoding(Encoding::UTF_8)
       # Exception#exception raises FrozenError on a frozen exception.
       e.dup.exception(utf8_message.valid_encoding? ? utf8_message : e.message.dump)
+    rescue
+      # Raising here would hide the error, so let the logger handle it as it is.
+      e
     end
 
     # Raising here would hide the emit error, and can close the connection.
