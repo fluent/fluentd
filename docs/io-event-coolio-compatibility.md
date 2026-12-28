@@ -44,6 +44,79 @@ communication still need separate design and tests.
 This document describes the compatibility layer selected by
 `FLUENTD_EVENT_LOOP_BACKEND=io_event_compat` and the limits of that evaluation.
 
+## Performance and conclusions
+
+This PoC did not show a general performance advantage over libev. Small HTTP
+requests cost more CPU with the Ruby compatibility layer. One paced file
+append workload finished sooner, with similar process CPU time. These are
+single-process results for this implementation, not a comparison of the
+underlying libraries in isolation or a measurement of Ractor scaling.
+
+If Ractor support is the priority, a useful next experiment is to keep libev
+and give each Ractor its own cool.io loop. Audit native shared state and Ruby
+object ownership, then test independent loops, callbacks and teardown in
+multiple Ractors. The earlier smoke test alone cannot establish feasibility.
+
+### Repeatable plugin measurements
+
+Linux x86-64, Ruby 4.0.5, cool.io 1.10.1, io-event 1.22.3, PoC at
+`053eca2b` (loop-local wakeup optimization included). Medians of five runs
+per backend, in separate processes, compatibility backend first. Each run
+uses the Fluentd input test driver and checks the emitted record count.
+
+| Metric | cool.io | io_event_compat |
+| --- | ---: | ---: |
+| in_http requests/s | 9,113 | 6,721 |
+| in_http process CPU seconds | 0.877 | 1.142 |
+| in_tail elapsed seconds | 0.812 | 0.405 |
+| in_tail process CPU seconds | 0.398 | 0.417 |
+
+After one warmup record and GC, the [benchmark](../tasks/benchmark/io_event_compat.rb)
+runs the following workloads. Run both commands from the repository root
+with ApacheBench (`ab`) installed.
+
+```sh
+RUBYOPT=--disable-frozen_string_literal FLUENTD_EVENT_LOOP_BACKEND=io_event_compat bundle exec ruby -Ilib -Itest tasks/benchmark/io_event_compat.rb
+RUBYOPT=--disable-frozen_string_literal FLUENTD_EVENT_LOOP_BACKEND=coolio bundle exec ruby -Ilib -Itest tasks/benchmark/io_event_compat.rb
+```
+
+- HTTP uses 8,000 loopback JSON POSTs with a 96-byte message, keep-alive
+  and concurrency 8. Throughput comes from ab. Process CPU excludes ab.
+  All requests succeeded. Throughput ranged from 8,877 to 10,751 requests/s
+  for cool.io and 6,330 to 7,734 for the compatibility layer.
+- Tail appends 128 batches of 1,024 lines (14 MiB total) to one file with
+  a 1 ms sleep after each batch and the none parser. Elapsed time includes
+  pacing and waiting for all records. CPU includes the writer and test
+  driver. The elapsed-time difference may reflect notification timing.
+  It does not establish a doubling of sustained throughput.
+
+### Earlier experiments
+
+The original temporary scripts were not retained. These observations are
+for context only. Absolute rates varied between sessions. The backend switch
+requires exactly `io_event_compat`. Runs using `io_event` silently selected
+cool.io and are excluded from backend comparisons.
+
+- Before the wakeup change, verified HTTP runs at concurrency 8 gave
+  16,934 vs 11,051 requests/s (cool.io vs compatibility, five-run medians).
+  At concurrency 1 the figures were 12,309 vs 9,550 (three-run medians).
+- Instrumentation counted 16,024 self-pipe notifications and 8,010 IO
+  runtime starts during the 8,000-request experiment including setup.
+  Each response normally attaches and detaches a write watcher. Skipping
+  loop-local notifications raised throughput from 11,526 to 12,454
+  requests/s. Cross-thread wakeups remain necessary.
+- Keeping the write watcher attached and disabling it between writes
+  gave 11,203 requests/s vs 12,115 with detach, both with the notification
+  change. This experiment was reverted. The cost of parking and waking the
+  fiber was not isolated.
+- Earlier exploratory measurements recorded about 0.19–0.20 s for paced
+  tail ingestion in both configurations. The reported microbenchmarks
+  (cool.io / compatibility) were 22.5 / 29.4 ms for a 16 MiB TCP read,
+  2.8 / 15.8 ms CPU for 8,192 timer callbacks and 11 / 69 ms CPU for
+  128 idle stat watchers. Backend selection and the original timing windows
+  cannot be independently verified for these figures. Do not use them to
+  estimate production impact.
+
 ## Loading
 
 `lib/cool.io.rb` is a load-path shim for `require 'cool.io'`.
