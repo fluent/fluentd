@@ -240,6 +240,48 @@ class ExecOutputTest < Test::Unit::TestCase
     assert_equal expect_data, data
   end
 
+  test 'delayed_commit_timeout is raised to cover command_timeout' do
+    d = create_driver(%[
+      command cat >#{TMP_DIR}/out
+      command_timeout 10s
+      <format>
+        keys ["k1"]
+      </format>
+      <buffer>
+        delayed_commit_timeout 1s
+      </buffer>
+    ])
+    d.run(default_tag: 'test', shutdown: false) do
+      d.feed(event_time('2011-01-02 13:14:15.123'), {'k1' => 'v1'})
+    end
+    assert_equal 40, d.instance.delayed_commit_timeout
+  ensure
+    d.instance_shutdown if d&.instance
+  end
+
+  test 'a chunk is not passed to a second process while the first one runs' do
+    log_path = "#{TMP_DIR}/starts"
+    d = create_driver(%[
+      command sh -c 'echo start >> #{log_path}; sleep 3'
+      command_timeout 10s
+      <format>
+        keys ["k1"]
+      </format>
+      <buffer>
+        flush_interval 0.1s
+        delayed_commit_timeout 1s
+      </buffer>
+    ])
+    d.end_if { File.exist?(log_path) && File.readlines(log_path).size >= 1 }
+    d.run(default_tag: 'test', flush: true, shutdown: false) do
+      d.feed(event_time('2011-01-02 13:14:15.123'), {'k1' => 'v1'})
+    end
+    sleep 4
+    assert_equal ['start'], File.readlines(log_path).map(&:chomp)
+  ensure
+    d.instance_shutdown if d&.instance
+  end
+
   sub_test_case 'when executed process dies unexpectedly' do
     setup do
       @gen_config = ->(num){ <<EOC
