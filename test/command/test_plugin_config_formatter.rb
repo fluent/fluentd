@@ -16,6 +16,14 @@ class TestFluentPluginConfigFormatter < Test::Unit::TestCase
     config_param :path, :string
   end
 
+  class BooleanInput < ::Fluent::Plugin::Input
+    ::Fluent::Plugin.register_input("boolean_defaults", self)
+
+    config_param :disabled, :bool, default: false
+    config_param :enabled, :bool, default: true
+    config_param :unset, :bool, default: nil
+  end
+
   class FakeOutput < ::Fluent::Plugin::Output
     ::Fluent::Plugin.register_output("fake", self)
 
@@ -205,6 +213,14 @@ TEXT
   end
 
   sub_test_case "markdown" do
+    data("standard" => [], "compact" => ["--compact"], "table" => ["--table"])
+    test "include false defaults and omit nil defaults" do |options|
+      dumped_config = capture_stdout do
+        FluentPluginConfigFormatter.new(options + ["input", "boolean_defaults"]).call
+      end
+      assert_equal(["false", "true"], dumped_config.scan(/`([^`]*)`/).flatten)
+    end
+
     test "input simple" do
       dumped_config = capture_stdout do
         FluentPluginConfigFormatter.new(["--format=markdown", "input", "simple"]).call

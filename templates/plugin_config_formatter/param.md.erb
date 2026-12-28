@@ -15,7 +15,7 @@ param_header = "#" * (3 + level)
 
 Available values: <%= config[:list].join(", ") %>
 <%- end -%>
-<%- if default -%>
+<%- unless default.nil? -%>
 
 Default value: `<%= default %>`.
 <%- end -%>
