@@ -167,7 +167,7 @@ module Fluent::Plugin
             end
           }
         rescue => e
-          @log.on_warn { @log.warn 'invalid line found', file: tail_watcher.path, line: loggable_message(line), error: loggable_message(e.to_s) }
+          @log.warn('invalid line found') { { file: tail_watcher.path, line: loggable_message(line), error: loggable_message(e.to_s) } }
           @log.debug_backtrace(e.backtrace)
         end
       end
@@ -194,7 +194,7 @@ module Fluent::Plugin
             rescue ArgumentError, Encoding::CompatibilityError => e
               # The line can't be checked, so it is unknown whether it continues the
               # buffered event or starts a new one. Drop it together with the buffered event.
-              @log.on_warn { @log.warn 'invalid line found, dropping it and the buffered event', file: tail_watcher.path, line: loggable_message(line), error: loggable_message(e.to_s) }
+              @log.warn('invalid line found, dropping it and the buffered event') { { file: tail_watcher.path, line: loggable_message(line), error: loggable_message(e.to_s) } }
               @log.debug_backtrace(e.backtrace)
               lb = nil
               next
@@ -254,7 +254,7 @@ module Fluent::Plugin
         true
       rescue ArgumentError, Encoding::CompatibilityError => e
         raise if in_block
-        @log.on_warn { @log.warn 'invalid line found', file: tail_watcher.path, line: loggable_message(text), error: loggable_message(e.to_s) }
+        @log.warn('invalid line found') { { file: tail_watcher.path, line: loggable_message(text), error: loggable_message(e.to_s) } }
         @log.debug_backtrace(e.backtrace)
         false
       end
@@ -271,7 +271,7 @@ module Fluent::Plugin
       # can go to outputs that make JSON, so bytes that can't be converted to
       # UTF-8 must not stay in a log event field as they are.
       def loggable_message(msg)
-        return msg unless msg.is_a?(String)
+        return msg unless String === msg
         return msg if msg.ascii_only?
 
         text = msg.encoding == Encoding::ASCII_8BIT ? msg.b.force_encoding(Encoding::UTF_8) : msg

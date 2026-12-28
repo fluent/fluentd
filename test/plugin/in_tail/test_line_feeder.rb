@@ -746,6 +746,24 @@ class IntailLineFeederTest < Test::Unit::TestCase
       assert_equal([['bad', 'café'.b]], records.map { |record| [record['line'], record['error'].b] })
     end
 
+    data('BasicObject' => -> { BasicObject.new },
+         'String whose encoding raises' => -> { Class.new(String) { def encoding = raise(TypeError) }.new('café'.b) })
+    test 'keeps reading when the message of a parser error cannot be converted' do |create_message|
+      error_class = Class.new(ArgumentError) { define_method(:to_s) { create_message.call } }
+      parser = create_parser
+      stub(parser).parse do |text, &block|
+        raise error_class if text == 'bad'
+        block.call(Fluent::EventTime.now, { 'k' => text })
+      end
+      line_feeder = create_feeder(tag: 'tail', parser: parser, log: create_log)
+      file_feed, tw = create_file_feed(line_feeder)
+      # test-unit can't print an error caused by such a message, so rescue it here.
+      accepted = (file_feed.feed_lines(["bad\n".b, "ok\n".b], tw) rescue false)
+
+      assert_true(accepted)
+      assert_equal([{ 'k' => 'ok' }], emitted_records)
+    end
+
     test 'does not convert the line when the warn level is disabled' do
       log = create_log(level: 'error')
       line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>\p{Alpha}+)$/'), log: log)
