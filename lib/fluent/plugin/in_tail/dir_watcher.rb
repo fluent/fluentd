@@ -21,6 +21,11 @@ module Fluent::Plugin
     # Discover files matching the configured paths and refresh file watchers.
     # Periodic refreshes reconcile the discovered files with the active watchers.
     module DirWatcher
+      # A component of a path which contains one of these characters may match a
+      # directory which is not named by the component itself, that is a
+      # directory which may be created later.
+      WILDCARD_CHARS = /[*?\[{]/
+
       def extended_glob_pattern(path)
         path.include?('*') || path.include?('?') || /\[.*\]/.match?(path)
       end
@@ -46,14 +51,22 @@ module Fluent::Plugin
       def expand_paths_raw
         date = Fluent::EventTime.now
         paths = []
-        @paths.each { |path|
+        # With follow_symlinks false, the depth of the leading directories for
+        # the components of each file, and the components of each path found.
+        # Another path can find the same file with another spelling, like `./'
+        # or a relative path, so a file is counted by its components.
+        depths = {}
+        keys = {}
+        @paths.each { |configured|
           path = if @path_timezone
-                   @path_formatters[path].call(date)
+                   @path_formatters[configured].call(date)
                  else
-                   date.to_time.strftime(path)
+                   date.to_time.strftime(configured)
                  end
-          if use_glob?(path)
-            paths += Dir.glob(path).select { |p|
+          glob = use_glob?(path)
+          if glob
+            matched = Dir.glob(path)
+            found = matched.select { |p|
               begin
                 is_file = !File.directory?(p)
                 if (File.readable?(p) || have_read_capability?) && is_file
@@ -68,6 +81,8 @@ module Fluent::Plugin
                       log.warn "#{p} unreadable. It is excluded and would be examined next time."
                       @ignore_list << p if @ignore_repeated_permission_error
                     end
+                  else
+                    log.debug { "#{p} is a directory. It is excluded." }
                   end
                   false
                 end
@@ -78,8 +93,21 @@ module Fluent::Plugin
             }
           else
             # When file is not created yet, Dir.glob returns an empty array. So just add when path is static.
-            paths << path
+            found = [path]
           end
+          unless @follow_symlinks
+            depth = leading_dir_depth(configured, path, glob)
+            # Count also a file which limit_recently_modified leaves out now, so
+            # that its mtime does not change the decision of another path.
+            (glob && @paths.size > 1 ? matched : found).each { |file|
+              key = keys[file] ||= normalized_path_parts(file)
+              # Braces can make a path from the root out of a pattern which does
+              # not start there. The current directory is not one of its directories.
+              file_depth = rooted_path?(file) && !rooted_path?(configured) ? 0 : depth
+              depths[key] = [depths[key], file_depth].compact.min
+            }
+          end
+          paths.concat(found)
         }
         excluded = @exclude_path.map { |path|
           path = if @path_timezone
@@ -89,7 +117,10 @@ module Fluent::Plugin
                  end
           use_glob?(path) ? Dir.glob(path) : path
         }.flatten.uniq
-        paths - excluded
+        paths -= excluded
+        return paths if @follow_symlinks
+
+        reject_symlinks(paths, keys.transform_values { |key| depths[key] })
       end
 
       def expand_paths
@@ -202,6 +233,121 @@ module Fluent::Plugin
         @pf.unwatch_removed_targets(draining_hash.merge(target_paths_hash))
       end
 
+      private
+
+      # Split a directory path into the root directory it starts from and the
+      # components below it, so that the path can be walked from its topmost
+      # directory: `/base/logs' gives `/' and [`base', `logs'], and `C:/base'
+      # gives `C:/' and [`base'].
+      #
+      # Resolve relative paths from the working directory, like #expand_paths_raw.
+      # Preserve `..' until lookup so the platform decides its meaning. On
+      # Unix it refers to a symbolic link target's parent, unlike expand_path.
+      def dir_path_parts(dir_path)
+        components = path_components(dir_path)
+        if File::ALT_SEPARATOR && components[0, 2] == ['', ''] && components.size >= 4
+          # A UNC share is the root; walking from '/' would use the current
+          # drive and lose the server/share portion of the path.
+          ["//#{components[2]}/#{components[3]}/", components.drop(4)]
+        elsif components.empty?
+          # The path is a root directory itself, e.g. the directory of
+          # `/review.log', and there is no component to walk below it.
+          [File.expand_path(dir_path), []]
+        elsif components.first == ''
+          components.shift
+          [File.expand_path(File::SEPARATOR), components]
+        elsif File::ALT_SEPARATOR && components.first.match?(/\A[a-zA-Z]:\z/)
+          [components.shift + File::SEPARATOR, components]
+        else
+          dir_path_parts(File.join(Dir.pwd, dir_path))
+        end
+      end
+
+      # Normalize Windows file system separators before splitting. This is not
+      # glob parsing: Dir.glob patterns use '/' and treat backslashes as escapes.
+      def path_components(path)
+        path = path.tr(File::ALT_SEPARATOR, File::SEPARATOR) if File::ALT_SEPARATOR
+        path.split(File::SEPARATOR)
+      end
+
+      # On Windows, `/dir' without a drive starts from the root of the current
+      # drive, as in #dir_path_parts.
+      def rooted_path?(path)
+        path.start_with?("/") || File.absolute_path?(path)
+      end
+
+      # The number of the leading directories of a path of the configuration:
+      # the ones before its first wildcard and its first time format. A link
+      # is followed there.
+      def leading_dir_depth(configured, expanded, glob)
+        written = normalized_path_parts(File.dirname(configured))[1]
+        current = normalized_path_parts(File.dirname(expanded))[1]
+        current.each_index.find { |index|
+          written[index] != current[index] || (glob && WILDCARD_CHARS.match?(current[index]))
+        } || current.size
+      end
+
+      # The root directory and the components of a path, like #dir_path_parts,
+      # without `.' and empty components, so that `*.log', `./*.log' and
+      # `dir//*.log' are counted in the same way as the paths which they find.
+      def normalized_path_parts(path)
+        if Fluent.windows?
+          root, components = dir_path_parts(path.valid_encoding? ? path : path.b)
+        else
+          # The supervisor starts a worker with -Eascii-8bit, so a configured path
+          # and Dir.pwd can have different encodings. Use the bytes.
+          path = path.b
+          root, components = begin
+                               dir_path_parts(path.start_with?("/") ? path : File.join(Dir.pwd.b, path))
+                             rescue SystemCallError
+                               # Dir.pwd fails after the current directory is removed,
+                               # but a relative path like `../logs' still works from it.
+                               [".", path_components(path)]
+                             end
+        end
+        [root, components.reject { |component| component == '.' || component.empty? }]
+      end
+
+      def symlink_in_descendant_path?(path, depth)
+        current, components = normalized_path_parts(path)
+        components.each_with_index.any? { |component, index|
+          current = File.join(current, component)
+          index >= depth && File.lstat(current).symlink?
+        }
+      end
+
+      def reject_symlinks(paths, depths)
+        refused = {}
+        removed = {}
+        unchecked = {}
+        # A path comes once for each path of the configuration which finds it.
+        paths.uniq.each { |path|
+          # A path which can't be checked can become a link after this check, so
+          # it is left out until a later refresh can check it.
+          begin
+            next unless symlink_in_descendant_path?(path, depths.fetch(path))
+          rescue Errno::ENOENT, Errno::ENOTDIR
+            removed[path] = true
+            next
+          rescue SystemCallError => e
+            unless @unchecked_paths.key?(path)
+              log.warn "#{path} can't be checked for a symbolic link. It is excluded because follow_symlinks is false.", error: e.to_s
+            end
+            unchecked[path] = true
+            next
+          end
+
+          unless @refused_symlinks.key?(path)
+            log.warn "#{path} is a symbolic link, or is in a directory which is a symbolic link. It is excluded because follow_symlinks is false."
+          end
+          refused[path] = true
+        }
+        @refused_symlinks = refused
+        @unchecked_paths = unchecked
+        # Keep the order, because with follow_inodes #expand_paths takes the
+        # last path for an inode.
+        paths.reject { |path| refused.key?(path) || removed.key?(path) || unchecked.key?(path) }
+      end
     end
   end
 end
