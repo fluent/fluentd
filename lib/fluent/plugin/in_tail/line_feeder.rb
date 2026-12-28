@@ -273,15 +273,19 @@ module Fluent::Plugin
       def loggable_message(msg)
         return msg unless String === msg
 
-        # A plain copy, because a parser error's message can be a String subclass
-        # whose own methods raise.
-        msg = String.new(msg)
-        return msg if msg.ascii_only?
+        # Check a plain copy, because a parser error's message can be a String
+        # subclass whose own methods raise.
+        plain = String.new(msg)
+        return msg if plain.ascii_only?
 
-        text = msg.encoding == Encoding::ASCII_8BIT ? msg.b.force_encoding(Encoding::UTF_8) : msg
-        text.encode(Encoding::UTF_8).valid_encoding? ? text : msg.dump
+        if plain.encoding == Encoding::ASCII_8BIT
+          text = plain.b.force_encoding(Encoding::UTF_8)
+          text.valid_encoding? ? text : plain.dump
+        else
+          plain.encode(Encoding::UTF_8).valid_encoding? ? msg : plain.dump
+        end
       rescue EncodingError
-        msg.dump
+        plain.dump
       end
     end
   end

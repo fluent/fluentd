@@ -768,6 +768,23 @@ class IntailLineFeederTest < Test::Unit::TestCase
       assert_equal(warnings, records.map { |record| record.values_at('line', 'error') })
     end
 
+    data('ASCII' => 'bad value',
+         'EUC-JP' => '失敗'.encode(Encoding::EUC_JP))
+    test 'logs the message of a parser error itself when it needs no conversion' do |text|
+      message = Class.new(String) { def inspect = '[parser diagnostic]' }.new(text)
+      parser = create_parser
+      stub(parser).parse { raise ArgumentError, message }
+      line_feeder = create_feeder(tag: 'tail', parser: parser, log: create_log)
+      file_feed, tw = create_file_feed(line_feeder)
+      records = log_event_records do
+        assert_true(file_feed.feed_lines(["bad\n".b], tw))
+      end
+
+      assert_equal(1, records.size)
+      assert_same(message, records.first['error'])
+      assert_include(records.first['message'], 'error=[parser diagnostic]')
+    end
+
     test 'does not make the fields of the warning when the warn level is disabled' do
       log = create_log(level: 'error')
       converted = false
