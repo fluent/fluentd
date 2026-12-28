@@ -1392,6 +1392,66 @@ CONF
     assert_equal "600", buffer_perm
   end
 
+  sub_test_case "--dry-run with --no-supervisor" do
+    # Unlike `assert_log_matches`, these tests need the exit status and the whole output.
+    def run_until_exit(cmdline)
+      output = ""
+      status = nil
+      execute_command(cmdline) do |pid, stdout|
+        waiting(20) do
+          output = stdout.read
+          _, status = Process.wait2(pid)
+        end
+      end
+      return output, status
+    end
+
+    setup do
+      @conf_path = create_conf_file("dry_run.conf", <<~CONF)
+        <source>
+          @type sample
+          tag test
+        </source>
+        <match test>
+          @type stdout
+        </match>
+      CONF
+    end
+
+    test "checks the configuration and exits without starting the worker" do
+      output, status = run_until_exit(create_cmdline(@conf_path, "--dry-run", "--no-supervisor"))
+
+      assert_equal(0, status.exitstatus, output)
+      assert_include(output, "as dry run mode")
+      assert_include(output, "finished dry run mode")
+      assert_not_include(output, "starting fluentd worker")
+    end
+
+    test "fails for an invalid configuration" do
+      conf_path = create_conf_file("dry_run_invalid.conf", <<~CONF)
+        <match test>
+          @type no_such_plugin
+        </match>
+      CONF
+      output, status = run_until_exit(create_cmdline(conf_path, "--dry-run", "--no-supervisor"))
+
+      assert_equal(2, status.exitstatus, output)
+      assert_include(output, "config error")
+      assert_not_include(output, "finished dry run mode")
+    end
+
+    test "does not start a daemon" do
+      # Daemonizing fails for a PID file in a missing directory, so this test never leaves a daemon behind.
+      pid_path = File.join(@tmp_dir, "no_such_dir", "dry_run.pid")
+      output, status = run_until_exit(
+        create_cmdline(@conf_path, "--dry-run", "--no-supervisor", "--daemon", pid_path)
+      )
+
+      assert_equal(0, status.exitstatus, output)
+      assert_include(output, "finished dry run mode")
+    end
+  end
+
   sub_test_case "--with-source-only" do
     setup do
       omit "Not supported on Windows" if Fluent.windows?
