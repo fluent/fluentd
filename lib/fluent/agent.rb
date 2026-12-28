@@ -47,6 +47,7 @@ module Fluent
 
       @log = log
       @event_router = EventRouter.new(NoMatchMatch.new(log), self)
+      @event_router.agent = self
       @error_collector = nil
     end
 
@@ -56,6 +57,11 @@ module Fluent
     attr_reader :context
     attr_reader :event_router
     attr_reader :error_collector
+
+    # RootAgent and Label override this.
+    def root_agent
+      nil
+    end
 
     def configure(conf)
       super

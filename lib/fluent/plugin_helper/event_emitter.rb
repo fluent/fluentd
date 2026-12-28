@@ -66,12 +66,25 @@ module Fluent
       end
       private :event_emitter_wrap_router
 
+      # While a graceful reload configures the new root agent, its labels can
+      # still have no <match>. Until that ends, use the root agent of the
+      # configuration this plugin belongs to.
+      def event_emitter_root_agent
+        root_agent = Engine.root_agent
+        return root_agent if root_agent.configured?
+
+        agent = context_router.agent if context_router.respond_to?(:agent)
+
+        agent&.root_agent || Engine.root_agent
+      end
+      private :event_emitter_root_agent
+
       def event_emitter_router(label_name)
         if label_name
           if label_name == "@ROOT"
-            Engine.root_agent.event_router
+            event_emitter_root_agent.event_router
           else
-            Engine.root_agent.find_label(label_name).event_router
+            event_emitter_root_agent.find_label(label_name).event_router
           end
         elsif self.respond_to?(:as_secondary) && self.as_secondary
           if @primary_instance.has_router?

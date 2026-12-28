@@ -49,10 +49,15 @@ module Fluent
       @emit_error_handler = emit_error_handler
       @metric_callbacks = {}
       @caller_plugin_id = nil
+      @agent = nil
     end
 
     attr_accessor :default_collector
     attr_accessor :emit_error_handler
+    # The Agent (RootAgent or Label) that owns this router, if any.
+    # Plugins use it to resolve labels in their own configuration,
+    # which matters while a graceful reload replaces Engine.root_agent.
+    attr_accessor :agent
 
     class Rule
       def initialize(pattern, collector)
