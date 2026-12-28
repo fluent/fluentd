@@ -876,6 +876,7 @@ class ForwardInputTest < Test::Unit::TestCase
       'invalid UTF-8 string' => ["\xFF".dup.force_encoding(Encoding::UTF_8), "\xFF".b.dump, Encoding::UTF_8],
       'hash with invalid UTF-8 bytes' => [{'a' => ["\xFF".b]}, {'a' => ["\xFF".b.dump]}, nil],
       'ASCII string' => ['broken string', 'broken string', Encoding::UTF_8],
+      'ASCII bytes' => ["\x01".b, "\x01".b, Encoding::ASCII_8BIT],
       'integer' => [10, 10, nil],
     )
     test 'log a broken chunk as valid JSON' do |(msg, logged_msg, encoding)|
@@ -953,6 +954,18 @@ class ForwardInputTest < Test::Unit::TestCase
       assert_equal Encoding::UTF_8, record["k\xFF".b.dump][1]['n'].encoding
       assert_equal "v\xFF".b, payload[2]["k\xFF".b][0]
       assert_equal Encoding::ASCII_8BIT, payload[2]["k\xFF".b][0].encoding
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'cut a long string that is not valid UTF-8 in a warning' do
+      ascii = 'x' * 100_000
+      records = capture_warn_events do |d|
+        d.instance.send(:on_message, ['test.tag', true, {'a' => "\xFF".b * 1_000_000, 'b' => ascii}], 100, DUMMY_SOCK)
+      end
+
+      assert_equal 1, records.size
+      assert_operator records.first.to_msgpack.bytesize, :<, Fluent::Plugin::Buffer::DEFAULT_CHUNK_LIMIT_SIZE
+      assert_equal ascii, records.first['record']['b']
       assert_nothing_raised { JSON.generate(records.first) }
     end
 

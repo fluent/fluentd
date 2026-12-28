@@ -32,6 +32,7 @@ module Fluent::Plugin
     helpers :server
 
     LISTEN_PORT = 24224
+    MAX_LOGGED_VALUE_LENGTH = 16 * 1024
     OPTION_ACK = 'ack'.freeze
     OPTION_CHUNK = 'chunk'.freeze
     OPTION_COMPRESSED = 'compressed'.freeze
@@ -510,7 +511,10 @@ module Fluent::Plugin
         return value if value.ascii_only?
 
         utf8_value = value.dup.force_encoding(Encoding::UTF_8)
-        utf8_value.valid_encoding? ? utf8_value : value.dump
+        return utf8_value if utf8_value.valid_encoding?
+        return value.dump if value.bytesize <= MAX_LOGGED_VALUE_LENGTH
+
+        "#{value.byteslice(0, MAX_LOGGED_VALUE_LENGTH).dump}..."
       when Hash
         value.each_with_object({}) { |(k, v), converted| converted[loggable_value(k)] = loggable_value(v) }
       when Array
