@@ -927,13 +927,11 @@ module Fluent::Plugin
       end
 
       def same_file?(io, path)
-        if Fluent.windows?
-          Fluent::FileWrapper.stat(path).ino == io.ino
-        else
-          opened = io.stat
-          named = File.lstat(path)
-          opened.dev == named.dev && opened.ino == named.ino
-        end
+        opened = io.stat
+        named = File.lstat(path)
+        # On Windows, dev of an opened file is always 0 with Ruby 4.0 or earlier.
+        same_dev = opened.dev == named.dev || (Fluent.windows? && opened.dev == 0)
+        same_dev && opened.ino == named.ino
       end
     end
   end
