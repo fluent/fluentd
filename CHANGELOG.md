@@ -1,3 +1,13 @@
+# v1.21
+
+## Unreleased
+
+### Bug Fix
+
+* out_forward: verify IP-address TLS endpoints and retry identity mismatches https://github.com/fluent/fluentd/pull/5794
+  * With hostname verification enabled, a server configured with an IP address and no `name` must present a certificate with that IP address in an `iPAddress` subject alternative name.
+  * If the identity check fails, the connection is rejected and the chunk follows the normal buffer retry policy. It can go to a configured secondary output during retries. It is no longer sent straight to the secondary output or the chunk backup directory as an unrecoverable error.
+
 # v1.20
 
 ## Release v1.20.1 - 2026/10/26
