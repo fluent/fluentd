@@ -1450,6 +1450,33 @@ CONF
       assert_equal(0, status.exitstatus, output)
       assert_include(output, "finished dry run mode")
     end
+
+    test "sets supervisor_mode while configuring plugins, like a dry run with the supervisor" do
+      create_plugin_file("out_dry_run_check.rb", <<~RUBY)
+        require "fluent/plugin/output"
+        class Fluent::Plugin::DryRunCheckOutput < Fluent::Plugin::Output
+          Fluent::Plugin.register_output("dry_run_check", self)
+          def configure(conf)
+            super
+            log.info "dry_run_check", supervisor_mode: Fluent::Engine.supervisor_mode
+          end
+          def write(chunk)
+          end
+        end
+      RUBY
+      conf_path = create_conf_file("dry_run_plugin.conf", <<~CONF)
+        <match test>
+          @type dry_run_check
+        </match>
+      CONF
+      output, status = run_until_exit(
+        create_cmdline(conf_path, "--dry-run", "--no-supervisor", "-p", File.join(@tmp_dir, "plugin"))
+      )
+
+      assert_equal(0, status.exitstatus, output)
+      assert_include(output, "dry_run_check supervisor_mode=true")
+      assert_include(output, "finished dry run mode")
+    end
   end
 
   sub_test_case "--with-source-only" do

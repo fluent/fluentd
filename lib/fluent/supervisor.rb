@@ -792,7 +792,8 @@ module Fluent
           File.umask(@chumask.to_i(8))
         end
         MessagePackFactory.init(enable_time_support: @system_config.enable_msgpack_time_support)
-        Fluent::Engine.init(@system_config, start_in_parallel: ENV.key?("FLUENT_RUNNING_IN_PARALLEL_WITH_OLD"))
+        # Some plugins, such as out_elasticsearch, access the server in #configure unless supervisor_mode is true.
+        Fluent::Engine.init(@system_config, supervisor_mode: !!dry_run, start_in_parallel: ENV.key?("FLUENT_RUNNING_IN_PARALLEL_WITH_OLD"))
         Fluent::Engine.run_configure(@conf, dry_run: dry_run)
         if dry_run
           $log.info 'finished dry run mode'
