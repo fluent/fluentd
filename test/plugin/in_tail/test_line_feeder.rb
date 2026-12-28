@@ -746,9 +746,9 @@ class IntailLineFeederTest < Test::Unit::TestCase
       assert_equal([['bad', 'café'.b]], records.map { |record| [record['line'], record['error'].b] })
     end
 
-    data('BasicObject' => -> { BasicObject.new },
-         'String whose encoding raises' => -> { Class.new(String) { def encoding = raise(TypeError) }.new('café'.b) })
-    test 'keeps reading when the message of a parser error cannot be converted' do |create_message|
+    data('BasicObject' => [-> { BasicObject.new }, []],
+         'String whose encoding raises' => [-> { Class.new(String) { def encoding = raise(TypeError) }.new('café'.b) }, [['bad', 'café']]])
+    test 'keeps reading when the message of a parser error has its own methods' do |(create_message, warnings)|
       error_class = Class.new(ArgumentError) { define_method(:to_s) { create_message.call } }
       parser = create_parser
       stub(parser).parse do |text, &block|
@@ -757,24 +757,29 @@ class IntailLineFeederTest < Test::Unit::TestCase
       end
       line_feeder = create_feeder(tag: 'tail', parser: parser, log: create_log)
       file_feed, tw = create_file_feed(line_feeder)
-      # test-unit can't print an error caused by such a message, so rescue it here.
-      accepted = (file_feed.feed_lines(["bad\n".b, "ok\n".b], tw) rescue false)
+      accepted = nil
+      records = log_event_records do
+        # test-unit can't print an error caused by such a message, so rescue it here.
+        accepted = (file_feed.feed_lines(["bad\n".b, "ok\n".b], tw) rescue false)
+      end
 
       assert_true(accepted)
       assert_equal([{ 'k' => 'ok' }], emitted_records)
+      assert_equal(warnings, records.map { |record| record.values_at('line', 'error') })
     end
 
-    test 'does not convert the line when the warn level is disabled' do
+    test 'does not make the fields of the warning when the warn level is disabled' do
       log = create_log(level: 'error')
-      line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>\p{Alpha}+)$/'), log: log)
+      converted = false
+      error_class = Class.new(ArgumentError) { define_method(:to_s) { converted = true; 'café'.b } }
+      parser = create_parser
+      stub(parser).parse { raise error_class }
+      line_feeder = create_feeder(tag: 'tail', parser: parser, log: log)
       file_feed, tw = create_file_feed(line_feeder)
-      line = "caf\xE9 bad\n".b
-      dumped = false
-      stub.proxy(line).dump { |dumped_line| dumped = true; dumped_line }
 
-      assert_true(file_feed.feed_lines([line], tw))
+      assert_true(file_feed.feed_lines(["bad\n".b], tw))
 
-      assert_false(dumped)
+      assert_false(converted)
       assert_empty(log.logs)
     end
   end

@@ -272,6 +272,10 @@ module Fluent::Plugin
       # UTF-8 must not stay in a log event field as they are.
       def loggable_message(msg)
         return msg unless String === msg
+
+        # A plain copy, because a parser error's message can be a String subclass
+        # whose own methods raise.
+        msg = String.new(msg)
         return msg if msg.ascii_only?
 
         text = msg.encoding == Encoding::ASCII_8BIT ? msg.b.force_encoding(Encoding::UTF_8) : msg
