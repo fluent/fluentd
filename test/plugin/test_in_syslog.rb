@@ -604,6 +604,7 @@ EOS
     # first one has already been handled and its log event is there.
     def log_event_records(bad_message, good_message, parse_config)
       d = create_driver(([ipv4_config] + parse_config).join("\n"))
+      yield d.instance if block_given?
       records = []
       stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag.start_with?('fluent.') }
       d.run(expect_emits: 1, timeout: 10) do
@@ -777,27 +778,23 @@ EOS
       assert_equal(1, d.logs.count { |line| line.include?('syslog failed to emit') })
     end
 
-    test 'log the emit error with its text when the message of the exception is in UTF-16' do
-      port = unused_port(protocol: :tcp)
-      d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>"].join("\n"))
-      router = d.instance.router
-      original_emit = router.method(:emit)
-      router.define_singleton_method(:emit) do |tag, time, record|
-        raise '漢字'.encode(Encoding::UTF_16LE) unless record['message'] == 'ok'
-        original_emit.call(tag, time, record)
-      end
-      records = []
-      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == 'fluent.error' }
-      d.run(expect_emits: 1, timeout: 10) do
-        # Plugin::Base#start copies the global setting, so turn it on after start.
-        d.instance.log.log_event_enabled = true
-        TCPSocket.open('127.0.0.1', port) do |s|
-          s.write("<6>Sep 10 00:00:00 localhost logger: cafe\n#{syslog_ok}\n")
-          waiting(10) { sleep 0.1 until d.events.size >= 1 }
+    utf16 = '漢字'.encode(Encoding::UTF_16LE)
+    no_utf8_form = "a\x81".dup.force_encoding(Encoding::Windows_1252)
+    data('parser error in UTF-16' => [:parse, utf16, '漢字'],
+         'emit error in UTF-16' => [:emit, utf16, '漢字'],
+         'parser error that has no UTF-8 form' => [:parse, no_utf8_form, '"a\x81"'],
+         'emit error that has no UTF-8 form' => [:emit, no_utf8_form, '"a\x81"'])
+    test 'log an error message in another encoding as UTF-8' do |(name, error_message, logged_message)|
+      records = log_event_records('<6>Sep 10 00:00:00 localhost logger: bad', syslog_ok, []) do |plugin|
+        target = name == :emit ? plugin.router : plugin.instance_variable_get(:@parser)
+        original = target.method(name)
+        target.define_singleton_method(name) do |*args, &block|
+          raise error_message if args.last.to_s.include?('bad')
+          original.call(*args, &block)
         end
       end
 
-      assert_equal(['#<RuntimeError: 漢字>'], records.map { |record| record['error'] })
+      assert_equal(["#<RuntimeError: #{logged_message}>"], records.map { |record| record['error'] })
     end
 
     # The regexp parser in regexp_parse has no priority support, so

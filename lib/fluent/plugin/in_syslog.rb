@@ -357,11 +357,14 @@ module Fluent::Plugin
     # A received syslog message is binary (ASCII-8BIT) on every transport, and
     # fluentd's own log events can go to outputs that make JSON, so bytes that
     # are not valid UTF-8 must not stay in a log event field as they are.
+    # An error message can also be text in another encoding, so convert that.
     def loggable_message(msg)
       return msg if msg.ascii_only?
 
-      utf8_msg = msg.dup.force_encoding(Encoding::UTF_8)
+      utf8_msg = msg.encoding == Encoding::BINARY ? msg.dup.force_encoding(Encoding::UTF_8) : msg.encode(Encoding::UTF_8)
       utf8_msg.valid_encoding? ? utf8_msg : msg.dump
+    rescue EncodingError
+      msg.dump
     end
 
     # The parser error message can have the received data in it, and Log#event
@@ -369,11 +372,8 @@ module Fluent::Plugin
     def loggable_error(e)
       return e if e.message.ascii_only?
 
-      message = e.message.dup
-      # Only received data is binary. Text in another encoding must be converted, not relabeled.
-      message.force_encoding(Encoding::UTF_8) if message.encoding == Encoding::BINARY
       # Exception#exception raises FrozenError on a frozen exception.
-      e.dup.exception(message.valid_encoding? ? message.encode(Encoding::UTF_8) : e.message.dump)
+      e.dup.exception(loggable_message(e.message))
     rescue
       # Raising here would hide the error, so let the logger handle it as it is.
       e
