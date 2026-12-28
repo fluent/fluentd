@@ -97,7 +97,7 @@ op.on('--log-rotate-age AGE', 'generations to keep rotated log files') {|age|
     begin
       cmd_opts[:log_rotate_age] = Integer(age)
     rescue TypeError, ArgumentError
-      usage "log-rotate-age should be #{ROTATE_AGE.join(', ')} or a number"
+      usage "log-rotate-age should be #{Fluent::Log::LOG_ROTATE_AGE.join(', ')} or a number"
     end
   end
 }
