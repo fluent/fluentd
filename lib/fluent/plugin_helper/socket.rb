@@ -160,36 +160,42 @@ module Fluent
         Fluent::TLS.set_version_to_context(context, version, min_version, max_version)
 
         tcpsock = socket_create_tcp(host, port, connect_timeout: connect_timeout, **kwargs)
-        sock = WrappedSocket::TLS.new(tcpsock, context)
-        sock.sync_close = true
-        sock.hostname = fqdn if verify_fqdn && fqdn && sock.respond_to?(:hostname=)
+        sock = nil
+        begin
+          sock = WrappedSocket::TLS.new(tcpsock, context)
+          sock.sync_close = true
+          sock.hostname = fqdn if verify_fqdn && fqdn && sock.respond_to?(:hostname=)
 
-        log.trace "entering TLS handshake"
-        if connect_timeout
+          log.trace "entering TLS handshake"
+          if connect_timeout
+            begin
+              Timeout.timeout(connect_timeout) { sock.connect }
+            rescue Timeout::Error
+              log.warn "timeout while connecting tls session", host: host
+              raise
+            end
+          else
+            sock.connect
+          end
+
           begin
-            Timeout.timeout(connect_timeout) { sock.connect }
-          rescue Timeout::Error
-            log.warn "timeout while connecting tls session", host: host
-            sock.close rescue nil
+            if verify_fqdn
+              log.trace "checking peer's certificate", subject: sock.peer_cert.subject
+              sock.post_connection_check(fqdn)
+              verify = sock.verify_result
+              if verify != OpenSSL::X509::V_OK
+                err_name = Socket.tls_verify_result_name(verify)
+                log.warn "BUG: failed to verify certification while connecting (but not raised, why?)", host: host, fqdn: fqdn, error: err_name
+                raise RuntimeError, "BUG: failed to verify certification and to handle it correctly while connecting host #{host} as #{fqdn}"
+              end
+            end
+          rescue OpenSSL::SSL::SSLError => e
+            log.warn "failed to verify certification while connecting tls session", host: host, fqdn: fqdn, error: e
             raise
           end
-        else
-          sock.connect
-        end
-
-        begin
-          if verify_fqdn
-            log.trace "checking peer's certificate", subject: sock.peer_cert.subject
-            sock.post_connection_check(fqdn)
-            verify = sock.verify_result
-            if verify != OpenSSL::X509::V_OK
-              err_name = Socket.tls_verify_result_name(verify)
-              log.warn "BUG: failed to verify certification while connecting (but not raised, why?)", host: host, fqdn: fqdn, error: err_name
-              raise RuntimeError, "BUG: failed to verify certification and to handle it correctly while connecting host #{host} as #{fqdn}"
-            end
-          end
-        rescue OpenSSL::SSL::SSLError => e
-          log.warn "failed to verify certification while connecting tls session", host: host, fqdn: fqdn, error: e
+        rescue Exception
+          (sock.close rescue nil) if sock
+          (tcpsock.close rescue nil) unless tcpsock.closed?
           raise
         end
 
