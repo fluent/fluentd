@@ -411,6 +411,10 @@ module Fluent
       @tc1_str = nil
       @tc2 = 0
       @tc2_str = nil
+      # The slots of format_with_subsec. A slot keeps a time and its string in
+      # one object, because threads can share a formatter.
+      @subsec_cache1 = nil
+      @subsec_cache2 = nil
 
       strftime = format && (Strftime.new(format) rescue nil)
       # %L and %N can have flags and a width. `%%` is an escaped percent.
@@ -453,19 +457,16 @@ module Fluent
     end
 
     def format_with_subsec(time)
-      if @tc1_str && Fluent::EventTime.eq?(@tc1, time)
-        return @tc1_str
-      elsif @tc2_str && Fluent::EventTime.eq?(@tc2, time)
-        return @tc2_str
+      time1, str1 = @subsec_cache1
+      time2, str2 = @subsec_cache2
+      if str1 && Fluent::EventTime.eq?(time1, time)
+        return str1
+      elsif str2 && Fluent::EventTime.eq?(time2, time)
+        return str2
       else
         str = format_nocache(time)
-        if @tc1 < @tc2
-          @tc1 = time
-          @tc1_str = str
-        else
-          @tc2 = time
-          @tc2_str = str
-        end
+        @subsec_cache1 = @subsec_cache2
+        @subsec_cache2 = [time, str]
         return str
       end
     end
