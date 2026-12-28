@@ -3429,6 +3429,29 @@ class TailInputTest < Test::Unit::TestCase
 
     data(flat: MULTILINE_CONFIG,
          parse: PARSE_MULTILINE_CONFIG)
+    def test_multiline_with_emit_unmatched_lines_false(data)
+      config = data + config_element("", "", { "emit_unmatched_lines" => "false" })
+      Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "wb") { |f| }
+
+      d = create_driver(config)
+      d.run(expect_emits: 1) do
+        Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "ab") { |f|
+          f.puts "f test1"
+          f.puts "s test2"
+          f.puts "f test3"
+          f.puts "s"
+          f.puts "s test4"
+        }
+      end
+
+      events = d.events
+      assert_equal(2, events.length)
+      assert_equal({"message1" => "test2", "message2" => "test3"}, events[0][2])
+      assert_equal({"message1" => "test4"}, events[1][2])
+    end
+
+    data(flat: MULTILINE_CONFIG,
+         parse: PARSE_MULTILINE_CONFIG)
     def test_multiline_flush_buffer_with_emit_unmatched_lines_and_path_key(data)
       config = data + config_element("", "", { "emit_unmatched_lines" => true, "path_key" => "path" })
       Fluent::FileWrapper.open("#{@tmp_dir}/tail.txt", "wb") { |f| }
