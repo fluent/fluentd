@@ -274,7 +274,7 @@ module Fluent::Plugin
         return msg unless msg.is_a?(String)
         return msg if msg.ascii_only?
 
-        text = msg.encoding == Encoding::ASCII_8BIT ? msg.dup.force_encoding(Encoding::UTF_8) : msg
+        text = msg.encoding == Encoding::ASCII_8BIT ? msg.b.force_encoding(Encoding::UTF_8) : msg
         text.encode(Encoding::UTF_8).valid_encoding? ? text : msg.dump
       rescue EncodingError
         msg.dump

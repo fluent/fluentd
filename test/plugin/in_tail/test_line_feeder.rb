@@ -724,6 +724,28 @@ class IntailLineFeederTest < Test::Unit::TestCase
       assert_equal([['bad', 42]], records.map { |record| record.values_at('line', 'error') })
     end
 
+    test 'keeps reading when the message of a parser error freezes its copies' do
+      message_class = Class.new(String) do
+        def initialize_copy(other)
+          super
+          freeze
+        end
+      end
+      parser = create_parser
+      stub(parser).parse do |text, &block|
+        raise ArgumentError, message_class.new('café'.b) if text == 'bad'
+        block.call(Fluent::EventTime.now, { 'k' => text })
+      end
+      line_feeder = create_feeder(tag: 'tail', parser: parser, log: create_log)
+      file_feed, tw = create_file_feed(line_feeder)
+      records = log_event_records do
+        assert_true(file_feed.feed_lines(["bad\n".b, "ok\n".b], tw))
+      end
+
+      assert_equal([{ 'k' => 'ok' }], emitted_records)
+      assert_equal([['bad', 'café'.b]], records.map { |record| [record['line'], record['error'].b] })
+    end
+
     test 'does not convert the line when the warn level is disabled' do
       log = create_log(level: 'error')
       line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>\p{Alpha}+)$/'), log: log)
