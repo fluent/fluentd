@@ -120,6 +120,33 @@ class YamlParserTest < Test::Unit::TestCase
       assert_equal({ 'timekey' => '1h' }, single.to_h)
     end
 
+    def test_dollar_arg_only_in_store_list
+      write_config "#{TMP_DIR}/test_dollar_arg_only_in_store_list.yaml", <<~EOS
+        config:
+          - match:
+              $tag: dummy_tag
+              $type: dummy_type
+              store:
+                - &section
+                  $arg: dummy_arg
+                  dummy_key: dummy_value
+              storage: [*section]
+              dummy_section: [*section]
+          - match:
+              $tag: dummy_tag
+              $type: dummy_type
+              store: *section
+              storage: *section
+              dummy_section: *section
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_dollar_arg_only_in_store_list.yaml")
+      listed, single = config.elements('match').map { |match| match.elements.map { |e| [e.name, e.arg, e.to_h] } }
+      without_arg = { 'dummy_key' => 'dummy_value' }
+      with_arg = { '$arg' => 'dummy_arg', 'dummy_key' => 'dummy_value' }
+      assert_equal([['store', 'dummy_arg', without_arg], ['storage', '', with_arg], ['dummy_section', '', with_arg]], listed)
+      assert_equal([['store', 'dummy_arg', without_arg], ['storage', 'dummy_arg', without_arg], ['dummy_section', 'dummy_arg', without_arg]], single)
+    end
+
     def test_embedded_ruby_code
       write_config "#{TMP_DIR}/test_embedded_ruby_code.yaml", <<~EOS
         config:
