@@ -207,6 +207,17 @@ class JsonParserTest < ::Test::Unit::TestCase
       assert_equal([[event_time('2013-02-28 12:00:00 +0900').to_i, {'size' => '777'}]], results)
     end
 
+    data('parse' => :parse, 'parse_io' => :parse_io)
+    def test_convert_false_without_converting_null(entry)
+      @parser.configure('types' => 'enabled:string,unknown:string,missing:string',
+                        'null_value_pattern' => '^false$')
+      text = '{"enabled":false,"unknown":null,"untouched":false,"label":"false"}'
+      input = entry == :parse_io ? StringIO.new(text) : text
+      results = []
+      @parser.instance.public_send(entry, input) { |_time, record| results << record }
+      assert_equal([{'enabled' => 'false', 'unknown' => nil, 'untouched' => false, 'label' => nil}], results)
+    end
+
     def test_parse_io_applies_types
       @parser.configure('types' => 'size:string,count:integer')
       results = []

@@ -213,7 +213,7 @@ module Fluent
 
         record.each_key do |key|
           value = record[key]
-          next unless value # nil/null value is always left as-is.
+          next if value.nil? # nil/null value is always left as-is.
 
           if value.is_a?(String) && string_like_null(value)
             record[key] = nil
