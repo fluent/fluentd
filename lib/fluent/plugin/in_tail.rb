@@ -65,6 +65,7 @@ module Fluent::Plugin
       @paths = []
       @tails = {}
       @tails_rotate_wait = {}
+      @group_retry_timers = {}
       @read_bytes_limit_states = {}
       @pf_file = nil
       @watcher_refresh_monitor = Monitor.new
@@ -579,6 +580,9 @@ module Fluent::Plugin
       tw.watchers.each do |watcher|
         event_loop_detach(watcher)
       end
+      if (timer = @group_retry_timers.delete(tw))
+        event_loop_detach(timer)
+      end
       tw.detach(@shutdown_start_time)
 
       # The final read in detach may itself submit a worker batch.
@@ -701,6 +705,29 @@ module Fluent::Plugin
       @read_bytes_limit_states.delete(path) if @read_bytes_limit_states[path].equal?(state)
     end
 
+    # A stat notification may be the last change in the current group period.
+    # Wake only the throttled watcher. Rotated watchers have their own drain timer.
+    def schedule_group_retry(tw, delay = nil)
+      return if @shutdown_start_time || tw.rotate_wait? || tw.detached? || @group_retry_timers.key?(tw)
+
+      return unless @tails[tw.path].equal?(tw)
+
+      group = tw.group_watcher
+      return unless group.include?(tw.path)
+
+      delay ||= [group.rate_period - group.time_spent_reading(tw.path), 0.01].max
+      @group_retry_timers[tw] = timer_execute(:in_tail_group_retry, delay, repeat: false) do
+        @watcher_refresh_monitor.synchronize do
+          @group_retry_timers.delete(tw)
+          next if @shutdown_start_time || tw.rotate_wait? || tw.detached?
+          next unless @tails[tw.path].equal?(tw)
+
+          # A retry can encounter output backpressure or an unfinished worker batch.
+          schedule_group_retry(tw, 1) if tw.retry_group_read
+        end
+      end
+    end
+
     def io_handler(watcher, path)
       read_bytes_limit_state = nil
       if shared_read_bytes_limit?
@@ -722,6 +749,9 @@ module Fluent::Plugin
         metrics: @metrics,
         max_line_size: @max_line_size,
       }
+      if !@enable_watch_timer && watcher.group_watcher&.limit&.positive?
+        opts[:on_group_limit] = method(:schedule_group_retry)
+      end
       opts[:open_file] = method(:open_without_symlinks) unless @follow_symlinks
       unless @encoding.nil?
         if @from_encoding.nil?

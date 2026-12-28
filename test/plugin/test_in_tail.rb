@@ -7436,6 +7436,71 @@ class TailInputTest < Test::Unit::TestCase
       assert_equal(lines + 1, d.events.size)
     end
 
+    data('single thread' => 1, 'worker threads' => 2)
+    def test_group_limit_resumes_after_the_last_append_without_the_watch_timer(num_threads)
+      path = "#{@tmp_dir}/tail.log"
+      rule = create_rule_directive({ "file" => "/.*/" }, 1)
+      config = config_element("ROOT", "", {
+        "path" => path,
+        "pos_file" => "#{@tmp_dir}/tail.pos",
+        "tag" => "t1",
+        "format" => "none",
+        "read_from_head" => "true",
+        "num_threads" => num_threads,
+        "refresh_interval" => "1h",
+        "enable_watch_timer" => "false",
+      }) + create_group_directive("/^#{@tmp_dir}\/(?<file>.+)\\.log$/", "1s", rule)
+
+      Fluent::FileWrapper.open(path, "wb") { |f| }
+      d = create_driver(config, false)
+      d.run(timeout: 12) do
+        tw = d.instance.instance_variable_get(:@tails).fetch(path)
+        assert_equal(1, tw.group_watcher.limit)
+        assert_not_nil(d.instance.instance_variable_get(:@worker_pool)) if num_threads == 2
+        # Deliver the two changes explicitly so a late stat event cannot resume the read.
+        d.instance.event_loop_detach(tw.watchers.grep(Fluent::Plugin::TailInput::StatWatcher).first)
+        Fluent::Clock.freeze do
+          Fluent::FileWrapper.open(path, "ab") { |f| f.puts "first" }
+          tw.on_notify
+          waiting(5) { sleep 0.01 until d.events.size == 1 && !tw.pending? }
+
+          Fluent::FileWrapper.open(path, "ab") { |f| f.puts "last" }
+          tw.on_notify
+          assert_equal(["first"], d.events.map { |e| e[2]["message"] })
+        end
+        waiting(5) { sleep 0.01 until d.events.size >= 2 && !tw.pending? }
+        assert_equal(["first", "last"], d.events.map { |e| e[2]["message"] })
+      end
+      assert_equal(["first", "last"], d.events.map { |e| e[2]["message"] })
+    end
+
+    def test_group_limit_resumes_an_unread_chunk_without_the_watch_timer
+      path = "#{@tmp_dir}/tail.log"
+      rule = create_rule_directive({ "file" => "/.*/" }, 1)
+      config = config_element("ROOT", "", {
+        "path" => path,
+        "pos_file" => "#{@tmp_dir}/tail.pos",
+        "tag" => "t1",
+        "format" => "none",
+        "read_from_head" => "true",
+        "refresh_interval" => "1h",
+        "enable_watch_timer" => "false",
+      }) + create_group_directive("/^#{@tmp_dir}\/(?<file>.+)\\.log$/", "1s", rule)
+
+      size = Fluent::Plugin::TailInput::TailWatcher::IOHandler::BYTES_TO_READ
+      Fluent::FileWrapper.open(path, "wb") { |f| f.write("a" * (size - 1) + "\nlast\n") }
+      d = create_driver(config, false)
+      d.run(timeout: 12) do
+        tw = d.instance.instance_variable_get(:@tails).fetch(path)
+        d.instance.event_loop_detach(tw.watchers.grep(Fluent::Plugin::TailInput::StatWatcher).first)
+        assert_equal(1, tw.group_watcher.limit)
+        waiting(5) { sleep 0.01 until d.events.size >= 2 }
+        assert_equal([size - 1, 4], d.events.map { |e| e[2]["message"].bytesize })
+        assert_equal("last", d.events.last[2]["message"])
+      end
+      assert_equal(2, d.events.size)
+    end
+
     test "a rotated file keeps being read under a group limit without the watch timer" do
       omit "need file change notifications" unless Fluent.linux? || Fluent.windows?
       pattern = "/^#{@tmp_dir}\/(?<file>.+)\.log.*$/"
