@@ -23,6 +23,11 @@ class RecordAccessorHelperTest < Test::Unit::TestCase
       assert_equal ['key1', 'this.is.key3'], result
     end
 
+    test 'an invalid byte sequence inside a double-quoted key' do
+      result = Fluent::PluginHelper::RecordAccessor::Accessor.parse_parameter("$[\"caf\xE9\"]")
+      assert_equal ["caf\xE9"], result
+    end
+
     test 'a quoted bracket boundary inside a single-quoted key' do
       result = Fluent::PluginHelper::RecordAccessor::Accessor.parse_parameter(%q{$['left"]["right']})
       assert_equal ['left"]["right'], result
