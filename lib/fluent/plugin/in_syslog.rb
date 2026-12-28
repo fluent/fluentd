@@ -369,9 +369,11 @@ module Fluent::Plugin
     def loggable_error(e)
       return e if e.message.ascii_only?
 
-      utf8_message = e.message.dup.force_encoding(Encoding::UTF_8)
+      message = e.message.dup
+      # Only received data is binary. Text in another encoding must be converted, not relabeled.
+      message.force_encoding(Encoding::UTF_8) if message.encoding == Encoding::BINARY
       # Exception#exception raises FrozenError on a frozen exception.
-      e.dup.exception(utf8_message.valid_encoding? ? utf8_message : e.message.dump)
+      e.dup.exception(message.valid_encoding? ? message.encode(Encoding::UTF_8) : e.message.dump)
     rescue
       # Raising here would hide the error, so let the logger handle it as it is.
       e

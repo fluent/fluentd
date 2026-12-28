@@ -777,6 +777,29 @@ EOS
       assert_equal(1, d.logs.count { |line| line.include?('syslog failed to emit') })
     end
 
+    test 'log the emit error with its text when the message of the exception is in UTF-16' do
+      port = unused_port(protocol: :tcp)
+      d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>"].join("\n"))
+      router = d.instance.router
+      original_emit = router.method(:emit)
+      router.define_singleton_method(:emit) do |tag, time, record|
+        raise '漢字'.encode(Encoding::UTF_16LE) unless record['message'] == 'ok'
+        original_emit.call(tag, time, record)
+      end
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == 'fluent.error' }
+      d.run(expect_emits: 1, timeout: 10) do
+        # Plugin::Base#start copies the global setting, so turn it on after start.
+        d.instance.log.log_event_enabled = true
+        TCPSocket.open('127.0.0.1', port) do |s|
+          s.write("<6>Sep 10 00:00:00 localhost logger: cafe\n#{syslog_ok}\n")
+          waiting(10) { sleep 0.1 until d.events.size >= 1 }
+        end
+      end
+
+      assert_equal(['#<RuntimeError: 漢字>'], records.map { |record| record['error'] })
+    end
+
     # The regexp parser in regexp_parse has no priority support, so
     # message_handler runs the PRI regexp itself.
     test 'escape an invalid syslog message' do
