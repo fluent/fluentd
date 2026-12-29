@@ -111,4 +111,19 @@ class TimezoneTest < ::Test::Unit::TestCase
       assert_equal 32400, offset.call(time), time.inspect
     end
   end
+
+  # period_for_utc reads the fields of its argument as UTC, so the instant
+  # must be converted with getutc first; otherwise the result depends on the
+  # process time zone around a daylight saving time change.
+  def test_formatter_with_a_zone_name_around_daylight_saving_time
+    formatter = Fluent::Timezone.formatter('America/New_York', '%Y-%m-%dT%H:%M:%S%z')
+    # DST starts at 1678604400 (2023-03-12 07:00 UTC) in America/New_York.
+    assert_equal '2023-03-12T01:59:59-0500', formatter.call(1678604399)
+    assert_equal '2023-03-12T03:00:00-0400', formatter.call(1678604400)
+    assert_equal '2023-03-12T08:00:00-0400', formatter.call(1678622400)
+
+    offset = Fluent::Timezone.utc_offset('America/New_York')
+    assert_equal(-18000, offset.call(1678604399))
+    assert_equal(-14400, offset.call(1678604400))
+  end
 end
