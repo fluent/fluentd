@@ -28,7 +28,7 @@ module Fluent
       def configure(conf)
         super
 
-        @time_formatter = Strftime.new(@time_format || TIME_FORMAT)
+        @time_formatter = Fluent::TimeFormatter.new(@time_format || TIME_FORMAT)
         @sub_formatter = Plugin.new_formatter(@output_type, parent: self.owner)
         @sub_formatter.configure(conf)
       end
@@ -39,7 +39,7 @@ module Fluent
       end
 
       def format(tag, time, record)
-        "#{@time_formatter.exec(Time.at(time).localtime)} #{tag}: #{@sub_formatter.format(tag, time, record).chomp}\n"
+        "#{@time_formatter.format(time)} #{tag}: #{@sub_formatter.format(tag, time, record).chomp}\n"
       end
 
       def stop
