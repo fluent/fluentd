@@ -260,7 +260,7 @@ module Fluent
           end
 
           conv = case type
-                 when 'string' then ->(v){ v.to_s }
+                 when 'string' then ->(v){ +v.to_s }
                  when 'integer' then ->(v){ v.to_i rescue v.to_s.to_i }
                  when 'float' then ->(v){ v.to_f rescue v.to_s.to_f }
                  when 'bool' then ->(v){ TRUTHY_VALUES.include?(v.to_s.downcase) }

@@ -209,13 +209,15 @@ class JsonParserTest < ::Test::Unit::TestCase
 
     data('parse' => :parse, 'parse_io' => :parse_io)
     def test_convert_false_without_converting_null(entry)
-      @parser.configure('types' => 'enabled:string,unknown:string,missing:string',
+      @parser.configure('types' => 'enabled:string,active:string,unknown:string,missing:string',
                         'null_value_pattern' => '^false$')
-      text = '{"enabled":false,"unknown":null,"untouched":false,"label":"false"}'
+      text = '{"enabled":false,"active":true,"unknown":null,"untouched":false,"label":"false"}'
       input = entry == :parse_io ? StringIO.new(text) : text
       results = []
       @parser.instance.public_send(entry, input) { |_time, record| results << record }
-      assert_equal([{'enabled' => 'false', 'unknown' => nil, 'untouched' => false, 'label' => nil}], results)
+      assert_equal([{'enabled' => 'false', 'active' => 'true', 'unknown' => nil, 'untouched' => false, 'label' => nil}], results)
+      assert_false(results.first['enabled'].frozen?)
+      assert_false(results.first['active'].frozen?)
     end
 
     def test_parse_io_applies_types
