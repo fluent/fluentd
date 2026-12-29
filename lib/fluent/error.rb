@@ -22,7 +22,7 @@ module Fluent
 
     def to_s
       super
-    rescue StandardError, ScriptError
+    rescue StandardError, ScriptError, SecurityError, SystemStackError
       # The given error may not be convertible to a String.
       "an unrecoverable error occurs in Fluentd process"
     end

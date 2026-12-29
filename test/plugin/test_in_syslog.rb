@@ -759,7 +759,10 @@ EOS
 
     data('to_s is not a String' => Class.new(StandardError) { def to_s = 42 },
          'message is not implemented' => Class.new(StandardError) { def message = raise(NotImplementedError) },
-         'message raises LoadError' => Class.new(StandardError) { def message = raise(LoadError) })
+         'message raises LoadError' => Class.new(StandardError) { def message = raise(LoadError) },
+         'message raises SecurityError' => Class.new(StandardError) { def message = raise(SecurityError) },
+         'message calls itself' => Class.new(StandardError) { def message = message() },
+         'copy raises LoadError' => Class.new(StandardError) { def to_s = 'café'; def initialize_copy(*) = raise(LoadError) })
     test 'log the emit error and keep reading when an output raises an exception without a usable message' do |error_class|
       port = unused_port(protocol: :tcp)
       d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>", "emit_unmatched_lines true"].join("\n"))
@@ -782,7 +785,9 @@ EOS
 
     utf16 = '漢字'.encode(Encoding::UTF_16LE)
     no_utf8_form = "a\x81".dup.force_encoding(Encoding::Windows_1252)
-    data('parser error in UTF-16' => [:parse, utf16, '漢字'],
+    message_only = RuntimeError.new('failed').tap { |e| def e.message = 'café'.b }
+    data('parser error with text only in message' => [:parse, message_only, 'café'],
+         'parser error in UTF-16' => [:parse, utf16, '漢字'],
          'emit error in UTF-16' => [:emit, utf16, '漢字'],
          'parser error that has no UTF-8 form' => [:parse, no_utf8_form, '"a\x81"'],
          'emit error that has no UTF-8 form' => [:emit, no_utf8_form, '"a\x81"'])
