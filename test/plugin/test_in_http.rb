@@ -573,6 +573,37 @@ class HttpInputTest < Test::Unit::TestCase
     assert_equal ["417"], res_codes
   end
 
+  def test_expect_continue_with_body_at_body_size_limit
+    record = {"a" => "x" * 100}
+    body = record.to_json
+    d = create_driver(config + "body_size_limit #{body.bytesize}")
+    res = nil
+
+    d.run(expect_records: 1, timeout: 5) do
+      res = post("/tag1", body, {"Content-Type" => "application/json", "Expect" => "100-continue"})
+    end
+
+    assert_equal "200", res.code
+    assert_equal [record], d.events.map { |event| event[2] }
+  end
+
+  def test_expect_continue_with_body_over_body_size_limit
+    d = create_driver(config + "body_size_limit 100")
+    code = nil
+
+    d.run(expect_records: 0, timeout: 5) do
+      TCPSocket.open("127.0.0.1", @port) do |sock|
+        sock.write("POST /tag1 HTTP/1.1\r\nHost: 127.0.0.1\r\n" \
+                   "Content-Type: application/json\r\n" \
+                   "Expect: 100-continue\r\nContent-Length: 101\r\n\r\n")
+        code = read_http_response(sock)
+      end
+    end
+
+    assert_equal "413", code
+    assert_equal [], d.events
+  end
+
   def test_exact_match_for_expect_with_other_header
     d = create_driver(config)
 
