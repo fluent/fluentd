@@ -55,6 +55,98 @@ class YamlParserTest < Test::Unit::TestCase
       assert_equal('dummy_arg', config.elements[0].arg)
     end
 
+    def test_dollar_arg_in_section_list
+      write_config "#{TMP_DIR}/test_dollar_arg_in_section_list.yaml", <<~EOS
+        config:
+          - match:
+              $tag: dummy_tag
+              $type: copy
+              store:
+                - $type: dummy_type_1
+                - $arg: ignore_error
+                  $type: dummy_type_2
+                - $arg: [ignore_if_prev_success, ignore_error]
+                  $type: dummy_type_3
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_dollar_arg_in_section_list.yaml")
+      stores = config.elements[0].elements('store')
+      assert_equal(['', 'ignore_error', 'ignore_if_prev_success,ignore_error'], stores.map(&:arg))
+      assert_equal([{ '@type' => 'dummy_type_1' }, { '@type' => 'dummy_type_2' }, { '@type' => 'dummy_type_3' }], stores.map(&:to_h))
+    end
+
+    def test_dollar_arg_in_record_list
+      write_config "#{TMP_DIR}/test_dollar_arg_in_record_list.yaml", <<~EOS
+        config:
+          - filter:
+              $tag: dummy_tag
+              $type: record_transformer
+              record:
+                - &fields
+                  $arg: dummy_value
+                  dummy_key: dummy_value_2
+          - filter:
+              $tag: dummy_tag
+              $type: record_transformer
+              record: *fields
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_dollar_arg_in_record_list.yaml")
+      listed, single = config.elements('filter').map { |filter| filter.elements('record').first }
+      assert_equal('', listed.arg)
+      assert_equal({ '$arg' => 'dummy_value', 'dummy_key' => 'dummy_value_2' }, listed.to_h)
+      assert_equal('dummy_value', single.arg)
+      assert_equal({ 'dummy_key' => 'dummy_value_2' }, single.to_h)
+    end
+
+    def test_dollar_arg_in_buffer_list
+      write_config "#{TMP_DIR}/test_dollar_arg_in_buffer_list.yaml", <<~EOS
+        config:
+          - match:
+              $tag: dummy_tag
+              $type: dummy_type
+              buffer:
+                - &buffer
+                  $arg: time
+                  timekey: 1h
+          - match:
+              $tag: dummy_tag
+              $type: dummy_type
+              buffer: *buffer
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_dollar_arg_in_buffer_list.yaml")
+      listed, single = config.elements('match').map { |match| match.elements('buffer').first }
+      assert_equal('', listed.arg)
+      assert_equal({ '$arg' => 'time', 'timekey' => '1h' }, listed.to_h)
+      assert_equal('time', single.arg)
+      assert_equal({ 'timekey' => '1h' }, single.to_h)
+    end
+
+    def test_dollar_arg_only_in_store_list
+      write_config "#{TMP_DIR}/test_dollar_arg_only_in_store_list.yaml", <<~EOS
+        config:
+          - match:
+              $tag: dummy_tag
+              $type: dummy_type
+              store:
+                - &section
+                  $arg: dummy_arg
+                  dummy_key: dummy_value
+              storage: [*section]
+              dummy_section: [*section]
+          - match:
+              $tag: dummy_tag
+              $type: dummy_type
+              store: *section
+              storage: *section
+              dummy_section: *section
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_dollar_arg_only_in_store_list.yaml")
+      listed, single = config.elements('match').map { |match| match.elements.map { |e| [e.name, e.arg, e.to_h] } }
+      without_arg = { 'dummy_key' => 'dummy_value' }
+      with_arg = { '$arg' => 'dummy_arg', 'dummy_key' => 'dummy_value' }
+      assert_equal([['store', 'dummy_arg', without_arg], ['storage', '', with_arg], ['dummy_section', '', with_arg]], listed)
+      assert_equal([['store', 'dummy_arg', without_arg], ['storage', 'dummy_arg', without_arg], ['dummy_section', 'dummy_arg', without_arg]], single)
+    end
+
     def test_embedded_ruby_code
       write_config "#{TMP_DIR}/test_embedded_ruby_code.yaml", <<~EOS
         config:
@@ -655,7 +747,8 @@ class YamlParserTest < Test::Unit::TestCase
             $type: copy
             store: &stores
               - $type: dummy_type_1
-              - $type: dummy_type_2
+              - $arg: ignore_error
+                $type: dummy_type_2
         - match:
             $tag: dummy_tag_2
             $type: copy
@@ -666,8 +759,8 @@ class YamlParserTest < Test::Unit::TestCase
     sources = config.elements('source')
     assert_equal(['dummy_source'] * 2, sources.map { |e| e['@type'] })
     assert_equal(['@dummy'] * 2, sources.map { |e| e['@label'] })
-    stores = config.elements('match').map { |e| e.elements('store').map { |s| s['@type'] } }
-    assert_equal([['dummy_type_1', 'dummy_type_2']] * 2, stores)
+    stores = config.elements('match').map { |e| e.elements('store').map { |s| [s['@type'], s.arg] } }
+    assert_equal([[['dummy_type_1', ''], ['dummy_type_2', 'ignore_error']]] * 2, stores)
   end
 
   def test_reuse_pipeline_with_include_by_alias
