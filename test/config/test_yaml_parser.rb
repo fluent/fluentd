@@ -901,4 +901,20 @@ class YamlParserTest < Test::Unit::TestCase
       assert_not_match(/SECRET/, logs)
     end
   end
+
+  sub_test_case 'empty config' do
+    def test_empty_file
+      write_config "#{TMP_DIR}/test_empty_file.yaml", ""
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_empty_file.yaml")
+      assert_equal(0, config.elements.size)
+    end
+
+    def test_comment_only_file
+      write_config "#{TMP_DIR}/test_comment_only_file.yaml", <<~EOS
+        # comment only
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_comment_only_file.yaml")
+      assert_equal(0, config.elements.size)
+    end
+  end
 end
