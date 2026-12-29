@@ -26,6 +26,8 @@ module Fluent::Plugin
     # line-processing methods as handlers. This keeps subclass overrides in the
     # call path, and super reaches this built-in implementation.
     class LineFeeder
+      MAX_LOGGED_MESSAGE_LENGTH = 16 * 1024
+
       def initialize(parser:, router_provider:, log:, tag:, tag_prefix:, tag_suffix:, path_key:, emit_unmatched_lines:, multiline_mode:, parse_handler: nil, convert_handler: nil, flush_handler: nil)
         @parser = parser
         @router_provider = router_provider
@@ -280,12 +282,18 @@ module Fluent::Plugin
 
         if plain.encoding == Encoding::ASCII_8BIT
           text = plain.b.force_encoding(Encoding::UTF_8)
-          text.valid_encoding? ? text : plain.dump
+          text.valid_encoding? ? text : dump_message(plain)
         else
-          plain.encode(Encoding::UTF_8).valid_encoding? ? msg : plain.dump
+          plain.encode(Encoding::UTF_8).valid_encoding? ? msg : dump_message(plain)
         end
       rescue EncodingError
-        plain.dump
+        dump_message(plain)
+      end
+
+      def dump_message(msg)
+        return msg.dump if msg.bytesize <= MAX_LOGGED_MESSAGE_LENGTH
+
+        "#{msg.byteslice(0, MAX_LOGGED_MESSAGE_LENGTH).dump}..."
       end
     end
   end

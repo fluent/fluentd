@@ -610,6 +610,18 @@ class IntailLineFeederTest < Test::Unit::TestCase
       assert_nothing_raised { JSON.generate(records.first) }
     end
 
+    test 'logs only the first 16 KiB of a long line that is not valid UTF-8' do
+      line_feeder = create_feeder(tag: 'tail', parser: create_regexp_parser('/^(?<time>[^ ]+) (?<k>.*)$/'), log: create_log)
+      file_feed, tw = create_file_feed(line_feeder)
+      invalid_line = 'bad '.b + "\xE9".b * 20_000
+      valid_line = 'bad ' + 'é' * 20_000
+      records = log_event_records do
+        assert_true(file_feed.feed_lines([invalid_line + "\n", valid_line.b + "\n"], tw))
+      end
+
+      assert_equal([invalid_line.byteslice(0, 16 * 1024).dump + '...', valid_line], records.map { |record| record['line'] })
+    end
+
     test 'logs the line when firstline? fails on an invalid line' do
       log = create_log
       parser = create_multiline_parser(firstline: '/^\p{Alpha}+:/')
