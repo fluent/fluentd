@@ -79,6 +79,7 @@ module Fluent::Plugin
     private
 
     def filter_one_record(tag, time, record, raw_value)
+      output_record = record
       begin
         @parser.parse(raw_value) do |t, values|
           if values
@@ -87,14 +88,16 @@ module Fluent::Plugin
                 else
                   t.nil? ? time : t
                 end
-            @accessor.delete(record) if @remove_key_name_field
+            if @remove_key_name_field && @reserve_data && output_record.equal?(record)
+              output_record = record_without_key_name_field(record)
+            end
           else
             router.emit_error_event(tag, time, record, Fluent::Plugin::Parser::ParserError.new("pattern not matched with data '#{raw_value}'")) if @emit_invalid_record_to_error
             next unless @reserve_data
             t = time
             values = {}
           end
-          yield(t, handle_parsed(tag, record, t, values))
+          yield(t, handle_parsed(tag, output_record, t, values))
         end
 
       rescue Fluent::Plugin::Parser::ParserError => e
@@ -108,6 +111,21 @@ module Fluent::Plugin
       rescue => e
         raise Fluent::Plugin::Parser::ParserError, "parse failed #{e.message}"
       end
+    end
+
+    def record_without_key_name_field(record)
+      copy = record.dup
+      keys = @accessor.keys
+      if keys.is_a?(Array)
+        container = copy
+        keys[0...-1].each do |key|
+          child = container[key].dup
+          container[key] = child
+          container = child
+        end
+      end
+      @accessor.delete(copy)
+      copy
     end
 
     def handle_parsed(tag, record, t, values)

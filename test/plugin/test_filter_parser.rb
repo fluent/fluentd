@@ -687,6 +687,97 @@ class ParserFilterTest < Test::Unit::TestCase
     end
 
     data(
+      "with default" => {
+        key_name: "message",
+        additional_config: "",
+        records: [{"message" => "INFO started\nbroken line", "host" => "localhost"}],
+        expected_records: [{"level" => "INFO", "text" => "started"}],
+        expected_error_records: [{"message" => "INFO started\nbroken line", "host" => "localhost"}],
+      },
+      "with reserve_data" => {
+        key_name: "message",
+        additional_config: "reserve_data",
+        records: [{"message" => "INFO started\nbroken line", "host" => "localhost"}],
+        expected_records: [{"host" => "localhost", "level" => "INFO", "text" => "started"}, {"host" => "localhost"}],
+        expected_error_records: [{"message" => "INFO started\nbroken line", "host" => "localhost"}],
+      },
+      "with nested key_name and reserve_data" => {
+        key_name: "$.log.message",
+        additional_config: "reserve_data",
+        records: [{"log" => {"message" => "INFO started\nbroken line"}, "host" => "localhost"}],
+        expected_records: [{"log" => {}, "host" => "localhost", "level" => "INFO", "text" => "started"}, {"log" => {}, "host" => "localhost"}],
+        expected_error_records: [{"log" => {"message" => "INFO started\nbroken line"}, "host" => "localhost"}],
+      },
+      "with array index and reserve_data" => {
+        key_name: "$.list[0]",
+        additional_config: "reserve_data",
+        records: [{"list" => ["INFO started\nbroken line", "other"], "host" => "localhost"}],
+        expected_records: [{"list" => ["other"], "host" => "localhost", "level" => "INFO", "text" => "started"}, {"list" => ["other"], "host" => "localhost"}],
+        expected_error_records: [{"list" => ["INFO started\nbroken line", "other"], "host" => "localhost"}],
+      },
+    )
+    def test_multiline_pattern_not_matched_after_match(data)
+      driver = create_driver(<<~EOC)
+        key_name #{data[:key_name]}
+        remove_key_name_field true
+        #{data[:additional_config]}
+        <parse>
+          @type multiline
+          format1 /^(?<level>[A-Z]+) (?<text>[^\\n]*)/
+        </parse>
+      EOC
+
+      run_and_assert(
+        driver,
+        **data.except(:key_name, :additional_config),
+        expected_errors: [ParserError.new("pattern not matched with data 'INFO started\nbroken line'")],
+      )
+    end
+
+    def test_multiline_remove_only_parsed_array_element
+      driver = create_driver(<<~EOC)
+        key_name $.list[0]
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type multiline
+          format1 /^(?<text>[^\\n]*)/
+        </parse>
+      EOC
+
+      run_and_assert(
+        driver,
+        records: [{"list" => ["first\nsecond", "keep1", "keep2"]}],
+        expected_records: [{"list" => ["keep1", "keep2"], "text" => "first"}, {"list" => ["keep1", "keep2"], "text" => "second"}],
+        expected_error_records: [],
+        expected_errors: [],
+      )
+    end
+
+    data(
+      "with invalid time in the second part" => {
+        records: [{"message" => "2010-05-04 started\ninvalid stopped", "host" => "localhost"}],
+        expected_records: [{"host" => "localhost", "text" => "started"}],
+        expected_error_records: [{"message" => "2010-05-04 started\ninvalid stopped", "host" => "localhost"}],
+        expected_errors: [ParserError.new("invalid time format: value = invalid, error_class = ArgumentError, error = string doesn't match")],
+      },
+    )
+    def test_multiline_parser_error_after_match(data)
+      driver = create_driver(<<~EOC)
+        key_name message
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type multiline
+          format1 /^(?<time>[^ ]+) (?<text>[^\\n]*)/
+          time_format %Y-%m-%d
+        </parse>
+      EOC
+
+      run_and_assert(driver, **data)
+    end
+
+    data(
       "invalid format with default" => {
         records: [{'data' => '{"time":[], "f1":"v1"}'}],
         additional_config: "",
