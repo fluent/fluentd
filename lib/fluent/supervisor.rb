@@ -765,7 +765,7 @@ module Fluent
       }
     end
 
-    def run_worker
+    def run_worker(dry_run: false)
       Process.setproctitle("worker:#{@system_config.process_name}") if @process_name
 
       if @standalone_worker && @system_config.workers != 1
@@ -776,20 +776,29 @@ module Fluent
         raise Fluent::ConfigError, "with-source-only is not supported on Windows"
       end
 
-      install_main_process_signal_handlers
+      install_main_process_signal_handlers unless dry_run
 
-      # This is the only log message for @standalone_worker
-      $log.info "starting fluentd-#{Fluent::VERSION} without supervision", pid: Process.pid, ruby: RUBY_VERSION if @standalone_worker
+      if dry_run
+        $log.info "starting fluentd-#{Fluent::VERSION} as dry run mode", ruby: RUBY_VERSION
+      elsif @standalone_worker
+        # This is the only log message for @standalone_worker
+        $log.info "starting fluentd-#{Fluent::VERSION} without supervision", pid: Process.pid, ruby: RUBY_VERSION
+      end
 
       main_process do
-        create_socket_manager if @standalone_worker
+        create_socket_manager if @standalone_worker && !dry_run
         if @standalone_worker
           ServerEngine::Privilege.change(@chuser, @chgroup)
           File.umask(@chumask.to_i(8))
         end
         MessagePackFactory.init(enable_time_support: @system_config.enable_msgpack_time_support)
-        Fluent::Engine.init(@system_config, start_in_parallel: ENV.key?("FLUENT_RUNNING_IN_PARALLEL_WITH_OLD"))
-        Fluent::Engine.run_configure(@conf)
+        # Some plugins, such as out_elasticsearch, access the server in #configure unless supervisor_mode is true.
+        Fluent::Engine.init(@system_config, supervisor_mode: !!dry_run, start_in_parallel: ENV.key?("FLUENT_RUNNING_IN_PARALLEL_WITH_OLD"))
+        Fluent::Engine.run_configure(@conf, dry_run: dry_run)
+        if dry_run
+          $log.info 'finished dry run mode'
+          exit 0
+        end
         enable_ruby_jit if @system_config.enable_jit
         Fluent::Engine.run
         self.class.cleanup_socketmanager_path if @standalone_worker

@@ -369,7 +369,7 @@ else
   worker = Fluent::Supervisor.new(cmd_opts)
   worker.configure
 
-  if opts[:daemonize] && opts[:standalone_worker]
+  if opts[:daemonize] && opts[:standalone_worker] && !opts[:dry_run]
     require 'fluent/daemonizer'
     args = ARGV.dup
     i = args.index('--daemon')
@@ -380,6 +380,6 @@ else
       worker.run_worker
     end
   else
-    worker.run_worker
+    worker.run_worker(dry_run: opts[:dry_run])
   end
 end
