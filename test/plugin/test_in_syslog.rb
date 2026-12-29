@@ -757,10 +757,11 @@ EOS
       assert_equal(1, d.logs.count { |line| line.include?('syslog failed to emit error_class=Fluent::UnrecoverableError') })
     end
 
-    test 'log the emit error and keep reading when an output raises an exception whose to_s is not a String' do
+    data('to_s is not a String' => Class.new(StandardError) { def to_s = 42 },
+         'message is not implemented' => Class.new(StandardError) { def message = raise(NotImplementedError) })
+    test 'log the emit error and keep reading when an output raises an exception without a usable message' do |error_class|
       port = unused_port(protocol: :tcp)
       d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>", "emit_unmatched_lines true"].join("\n"))
-      error_class = Class.new(StandardError) { def to_s = 42 }
       router = d.instance.router
       original_emit = router.method(:emit)
       router.define_singleton_method(:emit) do |tag, time, record|

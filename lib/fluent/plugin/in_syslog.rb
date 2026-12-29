@@ -374,7 +374,7 @@ module Fluent::Plugin
 
       # Exception#exception raises FrozenError on a frozen exception.
       e.dup.exception(loggable_message(e.message))
-    rescue
+    rescue StandardError, NotImplementedError
       # Raising here would hide the error, so let the logger handle it as it is.
       e
     end

@@ -22,7 +22,7 @@ module Fluent
 
     def to_s
       super
-    rescue
+    rescue StandardError, NotImplementedError
       # The given error may not be convertible to a String.
       "an unrecoverable error occurs in Fluentd process"
     end
