@@ -230,6 +230,12 @@ module Fluent
       directives.intersect?(MONTH_DIRECTIVES) && directives.intersect?(DAY_DIRECTIVES) && !directives.intersect?(YEAR_DIRECTIVES)
     end
 
+    # Returns true if format has a UTC offset or a time zone name: %z, %:z, %::z, %:::z or %Z.
+    def self.format_with_timezone?(format)
+      # %% is matched too, so that the z of %%z is not taken as a directive
+      format.scan(/%(?:%|:{0,3}z|Z)/).any? { |directive| directive != '%%' }
+    end
+
     def initialize(format = nil, localtime = true, timezone = nil, infer_year: true)
       if format.nil? && (timezone || !localtime)
         raise Fluent::ConfigError, "specifying timezone requires time format"
@@ -240,7 +246,7 @@ module Fluent
       @cache2_key = nil
       @cache2_time = nil
 
-      format_with_timezone = format && (format.include?("%z") || format.include?("%Z"))
+      format_with_timezone = format && self.class.format_with_timezone?(format)
 
       utc_offset = case
                    when format_with_timezone then

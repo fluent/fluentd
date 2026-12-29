@@ -89,6 +89,42 @@ class TimeParserTest < ::Test::Unit::TestCase
     assert_equal_event_time(time, event_time("2016-12-02 18:42:31.123456789 +01:00", format: '%Y-%m-%d %H:%M:%S.%N %z'))
   end
 
+  sub_test_case 'time format with a UTC offset' do
+    data(
+      '%z' => ['%z', '+09:00'],
+      '%:z' => ['%:z', '+09:00'],
+      '%::z' => ['%::z', '+09:00:00'],
+      '%:::z' => ['%:::z', '+09'],
+      '%Z' => ['%Z', '+09:00'],
+      '%:z after %%' => ['%%%:z', '%+09:00'],
+    )
+    def test_offset_has_priority_over_utc_and_timezone(data)
+      directive, offset = data
+      format = "%Y-%m-%dT%H:%M:%S#{directive}"
+      value = "2026-12-29T12:00:00#{offset}"
+      expected = event_time('2026-12-29 03:00:00 UTC')
+
+      with_timezone("UTC+03") do
+        assert_equal_event_time(expected, Fluent::TimeParser.new(format, false).parse(value))
+        assert_equal_event_time(expected, Fluent::TimeParser.new(format, false, '-07:00').parse(value))
+        assert_equal_event_time(expected, Fluent::TimeParser.new(format, false, 'Europe/Zurich').parse(value))
+        assert_equal_event_time(expected, Fluent::TimeParser.new(format, true).parse(value))
+      end
+    end
+
+    data('%%z' => ['%%z', '%z'], '%%:z' => ['%%:z', '%:z'], '%%Z' => ['%%Z', '%Z'])
+    def test_escaped_percent_is_not_an_offset(data)
+      directive, literal = data
+      format = "%Y-%m-%dT%H:%M:%S#{directive}"
+      value = "2026-12-29T12:00:00#{literal}"
+
+      with_timezone("UTC+03") do
+        assert_equal_event_time(event_time('2026-12-29 12:00:00 UTC'), Fluent::TimeParser.new(format, false).parse(value))
+        assert_equal_event_time(event_time('2026-12-29 19:00:00 UTC'), Fluent::TimeParser.new(format, false, '-07:00').parse(value))
+      end
+    end
+  end
+
   sub_test_case 'TimeMixin::Parser' do
     class DummyForTimeParser
       include Fluent::Configurable
