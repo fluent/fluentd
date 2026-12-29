@@ -296,7 +296,13 @@ module Fluent::Plugin
       when @parser.parser_type == :text_per_line
         io.each_line do |line|
           begin
-            @parser.parse(line.chomp, &method(:on_record))
+            @parser.parse(line.chomp) do |time, record|
+              if record
+                on_record(time, record)
+              else
+                log.warn "pattern not matched", line: loggable_message(line)
+              end
+            end
           rescue Fluent::Plugin::Parser::ParserError => e
             log.warn "invalid line found", line: loggable_message(line), error: loggable_error(e)
           end
