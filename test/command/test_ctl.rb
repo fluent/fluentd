@@ -99,6 +99,23 @@ class TestFluentdCtl < ::Test::Unit::TestCase
     end
   end
 
+  data("process not found" => Errno::ESRCH.new,
+       "permission denied" => Errno::EPERM.new,
+       "access denied" => Errno::EACCES.new,
+       "out of range" => RangeError.new("PID out of range"))
+  def test_signal_error(error)
+    omit "Windows uses events instead of signals" if Fluent.windows?
+
+    mock(Process).kill(:USR1, 54321) { raise error }
+    out = capture_stdout do
+      e = assert_raise(SystemExit) do
+        Fluent::Ctl.new(["flush", "54321"]).call
+      end
+      assert_equal(1, e.status)
+    end
+    assert_equal("Error: #{error.message}\n", out)
+  end
+
   def test_default_winsvc_name
     omit "Only for Windows" unless Fluent.windows?
 
