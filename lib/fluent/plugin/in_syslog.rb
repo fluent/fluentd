@@ -368,12 +368,13 @@ module Fluent::Plugin
     end
 
     # The parser error message can have the received data in it, and Log#event
-    # puts Exception#inspect into the log event as it is.
+    # puts Exception#inspect into the log event as it is. The logger uses to_s,
+    # so do not call message here: a plugin's exception can raise anything in it.
     def loggable_error(e)
-      return e if e.message.ascii_only?
+      return e if e.to_s.ascii_only?
 
       # Exception#exception raises FrozenError on a frozen exception.
-      e.dup.exception(loggable_message(e.message))
+      e.dup.exception(loggable_message(e.to_s))
     rescue StandardError, NotImplementedError
       # Raising here would hide the error, so let the logger handle it as it is.
       e

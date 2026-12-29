@@ -3,7 +3,8 @@ require 'fluent/error'
 
 class UnrecoverableErrorTest < ::Test::Unit::TestCase
   data('to_s is not a String' => Class.new(StandardError) { def to_s = 42 },
-       'to_s is not implemented' => Class.new(StandardError) { def to_s = raise(NotImplementedError) })
+       'to_s is not implemented' => Class.new(StandardError) { def to_s = raise(NotImplementedError) },
+       'to_s raises LoadError' => Class.new(StandardError) { def to_s = raise(LoadError) })
   test 'message is a String even when the given exception cannot be converted' do |error_class|
     assert_equal('an unrecoverable error occurs in Fluentd process', Fluent::UnrecoverableError.new(error_class.new).message)
   end

@@ -758,7 +758,8 @@ EOS
     end
 
     data('to_s is not a String' => Class.new(StandardError) { def to_s = 42 },
-         'message is not implemented' => Class.new(StandardError) { def message = raise(NotImplementedError) })
+         'message is not implemented' => Class.new(StandardError) { def message = raise(NotImplementedError) },
+         'message raises LoadError' => Class.new(StandardError) { def message = raise(LoadError) })
     test 'log the emit error and keep reading when an output raises an exception without a usable message' do |error_class|
       port = unused_port(protocol: :tcp)
       d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>", "emit_unmatched_lines true"].join("\n"))
