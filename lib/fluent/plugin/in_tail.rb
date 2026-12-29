@@ -639,7 +639,7 @@ module Fluent::Plugin
             end
           end
           elapsed = Fluent::Clock.now - start_time_to_wait
-          close_ready = shared_read_bytes_limit? ? !tw.work_left? : tw.eof?
+          close_ready = (shared_read_bytes_limit? || !@enable_watch_timer) ? !tw.work_left? : tw.eof?
           if close_ready && elapsed >= @rotate_wait
             timer.detach
             @tails_rotate_wait.delete(tw)
@@ -717,13 +717,28 @@ module Fluent::Plugin
 
       delay ||= [group.rate_period - group.time_spent_reading(tw.path), 0.01].max
       @group_retry_timers[tw] = timer_execute(:in_tail_group_retry, delay, repeat: false) do
-        @watcher_refresh_monitor.synchronize do
+        # Startup can hold the monitor for a long initial read. Keep the event loop free.
+        unless @watcher_refresh_monitor.try_enter
+          @group_retry_timers.delete(tw)
+          schedule_group_retry(tw, 1)
+          next
+        end
+
+        begin
           @group_retry_timers.delete(tw)
           next if @shutdown_start_time || tw.rotate_wait? || tw.detached?
           next unless @tails[tw.path].equal?(tw)
 
+          # The rotated file shares this path's quota and has its own drain timer.
+          if @tails_rotate_wait.any? { |rotated, _| rotated.path == tw.path && rotated.work_left? }
+            schedule_group_retry(tw, 1)
+            next
+          end
+
           # A retry can encounter output backpressure or an unfinished worker batch.
           schedule_group_retry(tw, 1) if tw.retry_group_read
+        ensure
+          @watcher_refresh_monitor.exit
         end
       end
     end

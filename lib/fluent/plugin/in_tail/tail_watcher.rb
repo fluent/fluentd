@@ -178,7 +178,7 @@ module Fluent::Plugin
         return false if stat && @io_handler.read_to_end?(stat)
 
         @io_handler.on_notify
-        work_left?
+        stat ? !@io_handler.read_to_end?(stat) : work_left?
       end
 
       private def check_rotation
