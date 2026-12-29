@@ -111,7 +111,11 @@ module Fluent
             v1_sorted_keys.each do |k|
               a = v1[k]
               b = v2[k]
-              if a && b && a != b
+              if a.is_a?(Numeric) && b.is_a?(String) # <=> returns nil for a number and a string
+                return -1
+              elsif a.is_a?(String) && b.is_a?(Numeric)
+                return 1
+              elsif a && b && a != b
                 return a <=> b
               elsif a && b || (!a && !b) # same value (including both are nil)
                 next

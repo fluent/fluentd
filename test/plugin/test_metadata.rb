@@ -30,6 +30,17 @@ class BufferMetadataTest < Test::Unit::TestCase
       assert_equal(-1, m.cmp_variables({a: 1, b: nil}, {a: 1, b: 1}))
     end
 
+    test 'comparison of variables sorts numbers before strings' do
+      m = meta
+      assert_equal(-1, m.cmp_variables({a: 200}, {a: "200"}))
+      assert_equal(1, m.cmp_variables({a: "200"}, {a: 200}))
+
+      expected = [1, 1.5, 200, "200", "unknown"].map { |value| meta(nil, nil, {a: value}) }
+      100.times do
+        assert_equal expected, expected.shuffle.sort
+      end
+    end
+
     test 'comparison of metadata should be stable' do
       n = Time.now.to_i
 
