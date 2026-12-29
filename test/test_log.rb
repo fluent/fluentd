@@ -1110,6 +1110,25 @@ class PluginLoggerTest < Test::Unit::TestCase
       @logger.info :worker0, "yaaay"
       assert{ @log_device.logs.include?("#{@timestamp_str} [info]: yaaay\n") }
     end
+
+    test 'plugin logger events include the worker id' do
+      log = Fluent::PluginLogger.new(@logger)
+      log.enable_event
+      mock(Fluent::Engine).push_log_event('fluent.info', anything, {'worker_id' => 10, 'message' => 'yaaay'})
+      log.info "yaaay"
+    end
+
+    test 'event defaults to the default log type' do
+      @logger.enable_event
+      mock(Fluent::Engine).push_log_event('fluent.info', anything, {'worker_id' => 10, 'message' => 'yaaay'})
+      @logger.event(:info, ['yaaay'])
+    end
+
+    test 'log events preserve the supplied worker id attribute' do
+      @logger.enable_event
+      mock(Fluent::Engine).push_log_event('fluent.info', anything, {'worker_id' => nil, 'message' => 'yaaay worker_id=nil'})
+      @logger.info "yaaay", worker_id: nil
+    end
   end
 
   sub_test_case "workers process type" do
@@ -1163,6 +1182,27 @@ class PluginLoggerTest < Test::Unit::TestCase
     test 'worker0 type logs are shown w/o worker id' do
       @logger.info :worker0, "yaaay"
       assert{ @log_device.logs.include?("#{@timestamp_str} [info]: yaaay\n") }
+    end
+  end
+
+  sub_test_case "worker id in log events" do
+    data(
+      'worker0 default' => [:worker0, :default, {'worker_id' => 0, 'message' => 'yaaay'}],
+      'worker0 worker0' => [:worker0, :worker0, {'message' => 'yaaay'}],
+      'workers default' => [:workers, :default, {'worker_id' => 7, 'message' => 'yaaay'}],
+      'standalone default' => [:standalone, :default, {'message' => 'yaaay'}],
+      'standalone worker0' => [:standalone, :worker0, {'message' => 'yaaay'}],
+      'standalone supervisor' => [:standalone, :supervisor, {'message' => 'yaaay'}],
+    )
+    test 'emits log event records according to the process and log type' do |(process_type, type, record)|
+      logger = ServerEngine::DaemonLogger.new(@log_device, log_level: ServerEngine::DaemonLogger::TRACE)
+      log = Fluent::Log.new(logger, process_type: process_type, worker_id: process_type == :workers ? 7 : 0)
+      log.enable_event
+
+      [:trace, :debug, :info, :warn, :error, :fatal].each do |level|
+        mock(Fluent::Engine).push_log_event("fluent.#{level}", anything, record)
+        log.public_send(level, type, 'yaaay')
+      end
     end
   end
 
