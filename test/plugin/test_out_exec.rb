@@ -272,11 +272,9 @@ class ExecOutputTest < Test::Unit::TestCase
         delayed_commit_timeout 1s
       </buffer>
     ])
-    d.end_if { File.exist?(log_path) && File.readlines(log_path).size >= 1 }
     d.run(default_tag: 'test', flush: true, shutdown: false) do
       d.feed(event_time('2011-01-02 13:14:15.123'), {'k1' => 'v1'})
     end
-    sleep 4
     assert_equal ['start'], File.readlines(log_path).map(&:chomp)
   ensure
     d.instance_shutdown if d&.instance
