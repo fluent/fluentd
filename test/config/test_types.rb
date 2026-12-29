@@ -374,6 +374,17 @@ class TestConfigTypes < ::Test::Unit::TestCase
       assert_nil(error.cause)
     end
 
+    data("leading comma" => [",a:1", {}],
+         "successive commas" => ["a:1,,b:2", {}],
+         "secret" => ["a:SECRET, ,b:2", {secret: true}])
+    test 'empty hash entry' do |(value, opts)|
+      error = assert_raise(Fluent::ConfigError) do
+        Config::HASH_TYPE.call(value, opts, "headers")
+      end
+      assert_equal("headers: empty hash entry", error.message)
+      assert_nil(error.cause)
+    end
+
     test 'hash w/ invalid JSON' do
       error = assert_raise(Fluent::ConfigError) do
         Config::HASH_TYPE.call('{"a": PLAIN}', {}, "map")

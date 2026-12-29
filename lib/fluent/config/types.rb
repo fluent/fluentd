@@ -211,7 +211,15 @@ module Fluent
       return nil if val.nil?
 
       param = if val.is_a?(String)
-                val.start_with?('{') ? parse_json(val, opts, name, "object") : Hash[val.strip.split(/\s*,\s*/).map{|v| v.split(':', 2)}]
+                if val.start_with?('{')
+                  parse_json(val, opts, name, "object")
+                else
+                  pairs = val.strip.split(/\s*,\s*/).map do |item|
+                    raise ConfigError, "#{name}: empty hash entry" if item.empty?
+                    item.split(':', 2)
+                  end
+                  Hash[pairs]
+                end
               else
                 val
               end
