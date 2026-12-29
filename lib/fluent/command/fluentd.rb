@@ -28,6 +28,8 @@ op.version = Fluent::VERSION
 
 default_opts = Fluent::Supervisor.default_options
 cmd_opts = {}
+remaining_args = ARGV.dup
+daemon_args = nil
 
 op.on('-s', "--setup [DIR=#{File.dirname(Fluent::DEFAULT_CONFIG_PATH)}]", "install sample configuration file to the directory") {|s|
   cmd_opts[:setup_path] = s || File.dirname(Fluent::DEFAULT_CONFIG_PATH)
@@ -59,6 +61,17 @@ op.on('-r NAME', "load library") {|s|
 
 op.on('-d', '--daemon PIDFILE', "daemonize fluent process") {|s|
   cmd_opts[:daemonize] = s
+
+  # OptionParser has consumed the switch and its value. Remove just those
+  # arguments from the command used when the worker needs to be spawned.
+  daemon_args ||= ARGV.dup
+  index = ARGV.length - remaining_args.length - 1
+  if ARGV[index] == s
+    daemon_args[index] = nil
+    index -= 1
+  end
+  # Keep other short switches grouped with -d (e.g. -vdPIDFILE).
+  daemon_args[index] = ARGV[index][/\A-[^-d]+(?=d)/]
 }
 
 op.on('--under-supervisor', "run fluent worker under supervisor (this option is NOT for users)") {
@@ -249,7 +262,7 @@ singleton_class.module_eval do
 end
 
 begin
-  rest = op.parse(ARGV)
+  rest = op.parse!(remaining_args)
 
   if rest.length != 0
     usage nil
@@ -371,12 +384,7 @@ else
 
   if opts[:daemonize] && opts[:standalone_worker] && !opts[:dry_run]
     require 'fluent/daemonizer'
-    args = ARGV.dup
-    i = args.index('--daemon')
-    args.delete_at(i + 1)          # value of --daemon
-    args.delete_at(i)              # --daemon itself
-
-    Fluent::Daemonizer.daemonize(opts[:daemonize], args) do
+    Fluent::Daemonizer.daemonize(opts[:daemonize], daemon_args.compact) do
       worker.run_worker
     end
   else
