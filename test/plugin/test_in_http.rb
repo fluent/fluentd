@@ -1425,6 +1425,24 @@ class HttpInputTest < Test::Unit::TestCase
     assert_equal ["403", "403"], res_codes
   end
 
+  def test_cors_disallowed_with_null_in_allowed_origins
+    # Before v1.19.0, `null` in the list allowed a request without the Origin header.
+    d = create_driver(config + 'cors_allow_origins ["http://foo.com", null]')
+    assert_equal ["http://foo.com", nil], d.instance.cors_allow_origins
+
+    res_codes = []
+    d.end_if { res_codes.size == 3 }
+    d.run do
+      res = post("/tag1", {"json" => {"a" => 1}.to_json}, {"Origin" => "http://foo.com"})
+      res_codes << res.code
+      res = post("/tag2", {"json" => {"a" => 1}.to_json}, {"Origin" => "http://bar.com"})
+      res_codes << res.code
+      res = options("/tag3", {}, {"Origin" => "http://bar.com", "Access-Control-Request-Method" => "POST"})
+      res_codes << res.code
+    end
+    assert_equal ["200", "403", "403"], res_codes
+  end
+
   def test_cors_disallowed_origin_starting_with_allowed_origin
     d = create_driver(config + 'cors_allow_origins ["http://foo.com"]')
 
