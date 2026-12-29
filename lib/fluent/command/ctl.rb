@@ -111,7 +111,7 @@ module Fluent
     def call_signal(command, pid)
       signal = COMMAND_MAP[command.to_sym]
       Process.kill(signal, pid.to_i)
-    rescue Errno::ESRCH, Errno::EPERM, RangeError => e
+    rescue Errno::ESRCH, Errno::EPERM, Errno::EACCES, RangeError => e
       puts "Error: #{e.message}"
       exit 1
     end

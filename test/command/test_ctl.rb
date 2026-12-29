@@ -87,6 +87,7 @@ class TestFluentdCtl < ::Test::Unit::TestCase
 
   data("process not found" => Errno::ESRCH.new,
        "permission denied" => Errno::EPERM.new,
+       "access denied" => Errno::EACCES.new,
        "out of range" => RangeError.new("PID out of range"))
   def test_signal_error(error)
     omit "Windows uses events instead of signals" if Fluent.windows?
