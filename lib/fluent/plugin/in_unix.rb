@@ -76,6 +76,30 @@ module Fluent::Plugin
       s
     end
 
+    MAX_LOGGED_VALUE_LENGTH = 16 * 1024
+
+    # A received message can have any bytes in it, and fluentd's own log
+    # events can go to outputs that make JSON, so bytes that are not valid
+    # UTF-8 must not stay in a log event field as they are.
+    def self.loggable_value(value)
+      case value
+      when String
+        return value if value.ascii_only?
+
+        utf8_value = value.dup.force_encoding(Encoding::UTF_8)
+        return utf8_value if utf8_value.valid_encoding?
+        return value.dump if value.bytesize <= MAX_LOGGED_VALUE_LENGTH
+
+        "#{value.byteslice(0, MAX_LOGGED_VALUE_LENGTH).dump}..."
+      when Hash
+        value.each_with_object({}) { |(k, v), converted| converted[loggable_value(k)] = loggable_value(v) }
+      when Array
+        value.map { |v| loggable_value(v) }
+      else
+        value
+      end
+    end
+
     # message Entry {
     #   1: long time
     #   2: object record
@@ -98,7 +122,7 @@ module Fluent::Plugin
     # }
     def on_message(msg)
       unless msg.is_a?(Array)
-        log.warn "incoming data is broken:", msg: msg
+        log.on_warn { log.warn "incoming data is broken:", msg: UnixInput.loggable_value(msg) }
         return
       end
 
@@ -176,7 +200,8 @@ module Fluent::Plugin
           @on_message.call(@parser.value)
         end
       rescue => e
-        @log.error "unexpected error in json payload", error: e.to_s
+        # A parse error can have the received bytes in its message.
+        @log.error "unexpected error in json payload", error: UnixInput.loggable_value(e.to_s)
         @log.error_backtrace
         close
       end
@@ -184,7 +209,7 @@ module Fluent::Plugin
       def on_read_msgpack(data)
         @parser.feed_each(data, &@on_message)
       rescue => e
-        @log.error "unexpected error in msgpack payload", error: e.to_s
+        @log.error "unexpected error in msgpack payload", error: UnixInput.loggable_value(e.to_s)
         @log.error_backtrace
         close
       end

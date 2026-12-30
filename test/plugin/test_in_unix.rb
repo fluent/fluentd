@@ -178,4 +178,52 @@ class UnixInputTest < Test::Unit::TestCase
       line =~ / \[warn\]: incoming data is broken: msg=#{data.inspect}/
     }, "should not accept broken chunk"
   end
+
+  sub_test_case 'logging received data' do
+    def capture_log_events(tag)
+      @d = d = create_driver
+      records = []
+      stub(Fluent::Engine).push_log_event { |event_tag, _time, record| records << record if event_tag == tag }
+      d.run(shutdown: false) do
+        d.instance.log.log_event_enabled = true
+        yield d
+      end
+      records
+    end
+
+    data(
+      'valid UTF-8 bytes' => ["caf\xC3\xA9".b, 'café', Encoding::UTF_8],
+      'invalid UTF-8 bytes' => ["\xFF".b, "\xFF".b.dump, Encoding::ASCII_8BIT],
+      'invalid UTF-8 string' => ["\xFF".dup.force_encoding(Encoding::UTF_8), "\xFF".b.dump, Encoding::UTF_8],
+      'hash with invalid UTF-8 bytes' => [{'a' => ["\xFF".b]}, {'a' => ["\xFF".b.dump]}, nil],
+      'ASCII string' => ['broken string', 'broken string', Encoding::UTF_8],
+      'integer' => [10, 10, nil],
+    )
+    test 'log broken incoming data as valid JSON' do |(msg, logged_msg, encoding)|
+      records = capture_log_events('fluent.warn') do |d|
+        d.instance.__send__(:on_message, msg)
+      end
+
+      assert_equal 0, @d.events.size
+      assert_equal 1, records.size
+      assert_equal logged_msg, records.first['msg']
+      assert_equal encoding, records.first['msg'].encoding if encoding
+      assert_include records.first['message'], 'incoming data is broken:'
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'log a json payload error as valid JSON' do
+      records = capture_log_events('fluent.error') do |d|
+        io, = UNIXSocket.pair
+        handler = Fluent::Plugin::UnixInput::Handler.new(io, d.instance.log, ->(msg) {})
+        stub(handler).close
+        handler.on_read(%({"a": \xFF\xFE}))
+      end
+
+      assert_equal 1, records.size
+      assert_true records.first['error'].valid_encoding?
+      assert_include records.first['message'], 'unexpected error in json payload'
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+  end
 end unless Fluent.windows?
