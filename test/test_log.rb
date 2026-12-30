@@ -604,6 +604,28 @@ class LogTest < Test::Unit::TestCase
     assert_equal(Fluent::Log::LEVEL_TRACE, log2.level)
   end
 
+  data(tty_color_off: [true, false], tty_color_on: [true, true], non_tty_color_on: [false, true])
+  def test_dup_color(data)
+    tty, color = data
+    stub(@log_device).tty? { tty }
+    log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
+    log.enable_color(color)
+
+    assert_equal(color, log.dup.enable_color?)
+  end
+
+  data(enabled: [true, /\[info\]: \S+\.rb:\d+:.*: message\n\z/],
+       disabled: [false, /\[info\]: message\n\z/])
+  def test_dup_debug(data)
+    debug, expected = data
+    log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
+    log.enable_debug
+    log.enable_debug(debug)
+    log.dup.info "message"
+
+    assert_match(expected, @log_device.logs.fetch(0))
+  end
+
   def test_format_json
     logdev = @log_device
     logger = ServerEngine::DaemonLogger.new(logdev)
@@ -998,6 +1020,28 @@ class PluginLoggerTest < Test::Unit::TestCase
     log.enable_color
     assert_equal(true, log.enable_color?)
     assert_equal(true, @logger.enable_color?)
+  end
+
+  sub_test_case "duplicate terminal logger with JSON format" do
+    setup do
+      stub(@log_device).tty? { true }
+      @logger.format = :json
+      @logger.enable_color(false)
+      @log = Fluent::PluginLogger.new(@logger.dup)
+    end
+
+    def test_dup_color_disabled
+      assert_equal(false, @log.enable_color?)
+    end
+
+    def test_dup_json_with_plugin_log_level
+      @log.level = "warn"
+      @log.info "filtered"
+      @log.warn "message"
+
+      assert_equal([["warn", "message"]], @log_device.logs.map { |line| JSON.parse(line).values_at("level", "message") })
+      assert_equal(Fluent::Log::LEVEL_TRACE, @logger.level)
+    end
   end
 
   def test_log_type_in_default
