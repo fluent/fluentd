@@ -648,6 +648,7 @@ EOS
     # first one has already been handled and its log event is there.
     def log_event_records(bad_message, good_message, parse_config)
       d = create_driver(([ipv4_config] + parse_config).join("\n"))
+      yield d.instance if block_given?
       records = []
       stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag.start_with?('fluent.') }
       d.run(expect_emits: 1, timeout: 10) do
@@ -707,6 +708,144 @@ EOS
       assert_equal(1, records.size)
       assert_include(records.first['error'], 'café')
       assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    # json 2.x accepts binary data that is valid UTF-8 and json 3.x refuses it,
+    # so that message is logged as the record or as the received message.
+    data('ASCII' => ['cafe', '"message":"cafe"', true],
+         'invalid UTF-8' => ["a\xFFb", 'logger: a\xFFb', true],
+         'valid UTF-8' => ["café", 'café', true],
+         'invalid UTF-8 without emit_unmatched_lines' => ["a\xFFb", 'logger: a\xFFb', false],
+         'valid UTF-8 without emit_unmatched_lines' => ["café", 'café', false])
+    test 'log the emit error and keep reading when a message fails to be emitted' do |(message, logged_message, emit_unmatched_lines)|
+      port = unused_port(protocol: :tcp)
+      d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>", "emit_unmatched_lines #{emit_unmatched_lines}"].join("\n"))
+      router = d.instance.router
+      original_emit = router.method(:emit)
+      router.define_singleton_method(:emit) do |tag, time, record|
+        raise Fluent::Plugin::Buffer::BufferOverflowError, "refused: #{record['message']}" unless record['message'] == 'ok'
+        original_emit.call(tag, time, record)
+      end
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == 'fluent.error' }
+      d.run(expect_emits: 1, timeout: 10) do
+        # Plugin::Base#start copies the global setting, so turn it on after start.
+        d.instance.log.log_event_enabled = true
+        TCPSocket.open('127.0.0.1', port) do |s|
+          s.write("<6>Sep 10 00:00:00 localhost logger: #{message}\n#{syslog_ok}\n")
+          waiting(10) { sleep 0.1 until d.events.size >= 1 }
+        end
+      end
+
+      assert_equal(['ok'], d.events.map { |_tag, _time, record| record['message'] })
+      assert_equal(1, records.size)
+      assert_include(records.first['message'], 'syslog failed to emit error_class=Fluent::Plugin::Buffer::BufferOverflowError')
+      assert_include(records.first['record'], logged_message)
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    # inspect raises for an out-of-range time, so the received message is logged instead.
+    test 'log the received message when a record cannot be inspected' do
+      port = unused_port(protocol: :tcp)
+      d = create_driver(([
+        ipv4_config(port),
+        "<transport tcp>\n</transport>",
+        "emit_unmatched_lines true",
+        '<parse>',
+        '  @type regexp',
+        '  expression /^(?<stamp>\\d+) (?<message>.*)$/',
+        '  types stamp:time:unixtime',
+        '</parse>',
+      ]).join("\n"))
+      router = d.instance.router
+      original_emit = router.method(:emit)
+      router.define_singleton_method(:emit) do |tag, time, record|
+        raise Fluent::Plugin::Buffer::BufferOverflowError, "refused: #{record['message']}" if record.key?('message') && record['message'] != 'ok'
+        original_emit.call(tag, time, record)
+      end
+      records = []
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| records << record if tag == 'fluent.error' }
+      d.run(expect_emits: 1, timeout: 10) do
+        # Plugin::Base#start copies the global setting, so turn it on after start.
+        d.instance.log.log_event_enabled = true
+        TCPSocket.open('127.0.0.1', port) do |s|
+          s.write("<134>9999999999999999999 café\n<14>1 ok\n")
+          waiting(10) { sleep 0.1 until d.events.size >= 1 }
+        end
+      end
+
+      assert_equal(['ok'], d.events.map { |_tag, _time, record| record['message'] })
+      assert_equal(1, records.size)
+      assert_include(records.first['message'], 'syslog failed to emit error_class=Fluent::Plugin::Buffer::BufferOverflowError')
+      assert_include(records.first['record'], 'café')
+      assert_nothing_raised { JSON.generate(records.first) }
+    end
+
+    test 'log the emit error and keep reading when an output raises UnrecoverableError with another exception' do
+      port = unused_port(protocol: :tcp)
+      d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>", "emit_unmatched_lines true"].join("\n"))
+      router = d.instance.router
+      original_emit = router.method(:emit)
+      router.define_singleton_method(:emit) do |tag, time, record|
+        raise Fluent::UnrecoverableError, RuntimeError.new('refused') unless record['message'] == 'ok'
+        original_emit.call(tag, time, record)
+      end
+      d.run(expect_emits: 1, timeout: 10) do
+        TCPSocket.open('127.0.0.1', port) do |s|
+          s.write("<6>Sep 10 00:00:00 localhost logger: cafe\n#{syslog_ok}\n")
+          waiting(10) { sleep 0.1 until d.events.size >= 1 }
+        end
+      end
+
+      assert_equal(['ok'], d.events.map { |_tag, _time, record| record['message'] })
+      assert_equal(1, d.logs.count { |line| line.include?('syslog failed to emit error_class=Fluent::UnrecoverableError') })
+    end
+
+    data('to_s is not a String' => Class.new(StandardError) { def to_s = 42 },
+         'message is not implemented' => Class.new(StandardError) { def message = raise(NotImplementedError) },
+         'message raises LoadError' => Class.new(StandardError) { def message = raise(LoadError) },
+         'message raises SecurityError' => Class.new(StandardError) { def message = raise(SecurityError) },
+         'message calls itself' => Class.new(StandardError) { def message = message() },
+         'copy raises LoadError' => Class.new(StandardError) { def to_s = 'café'; def initialize_copy(*) = raise(LoadError) })
+    test 'log the emit error and keep reading when an output raises an exception without a usable message' do |error_class|
+      port = unused_port(protocol: :tcp)
+      d = create_driver([ipv4_config(port), "<transport tcp>\n</transport>", "emit_unmatched_lines true"].join("\n"))
+      router = d.instance.router
+      original_emit = router.method(:emit)
+      router.define_singleton_method(:emit) do |tag, time, record|
+        raise error_class unless record['message'] == 'ok'
+        original_emit.call(tag, time, record)
+      end
+      d.run(expect_emits: 1, timeout: 10) do
+        TCPSocket.open('127.0.0.1', port) do |s|
+          s.write("<6>Sep 10 00:00:00 localhost logger: cafe\n#{syslog_ok}\n")
+          waiting(10) { sleep 0.1 until d.events.size >= 1 }
+        end
+      end
+
+      assert_equal(['ok'], d.events.map { |_tag, _time, record| record['message'] })
+      assert_equal(1, d.logs.count { |line| line.include?('syslog failed to emit') })
+    end
+
+    utf16 = '漢字'.encode(Encoding::UTF_16LE)
+    no_utf8_form = "a\x81".dup.force_encoding(Encoding::Windows_1252)
+    message_only = RuntimeError.new('failed').tap { |e| def e.message = 'café'.b }
+    data('parser error with text only in message' => [:parse, message_only, 'café'],
+         'parser error in UTF-16' => [:parse, utf16, '漢字'],
+         'emit error in UTF-16' => [:emit, utf16, '漢字'],
+         'parser error that has no UTF-8 form' => [:parse, no_utf8_form, '"a\x81"'],
+         'emit error that has no UTF-8 form' => [:emit, no_utf8_form, '"a\x81"'])
+    test 'log an error message in another encoding as UTF-8' do |(name, error_message, logged_message)|
+      records = log_event_records('<6>Sep 10 00:00:00 localhost logger: bad', syslog_ok, []) do |plugin|
+        target = name == :emit ? plugin.router : plugin.instance_variable_get(:@parser)
+        original = target.method(name)
+        target.define_singleton_method(name) do |*args, &block|
+          raise error_message if args.last.to_s.include?('bad')
+          original.call(*args, &block)
+        end
+      end
+
+      assert_equal(["#<RuntimeError: #{logged_message}>"], records.map { |record| record['error'] })
     end
 
     # The regexp parser in regexp_parse has no priority support, so
