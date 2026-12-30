@@ -164,6 +164,46 @@ class EngineTest < ::Test::Unit::TestCase
       assert_queued_logs_drained
       assert_true @engine.root_agent.inputs.first.log.log_event_enabled
     end
+
+    test 'routes log events from the new plugin after reload' do
+      Timeout.timeout(5) { @engine.reload_config(log_config('new-input')) }
+
+      @engine.root_agent.inputs.first.log.info 'new plugin log', test_log_event: 'after reload'
+      assert_equal 'after reload', log_output.events.pop(timeout: 5)
+    end
+
+    test 'routes log events from the new plugin after a second reload' do
+      Timeout.timeout(5) do
+        @engine.reload_config(log_config('new-input'))
+        @engine.reload_config(log_config('next-input'))
+      end
+
+      @engine.root_agent.inputs.first.log.info 'new plugin log', test_log_event: 'after second reload'
+      assert_equal 'after second reload', log_output.events.pop(timeout: 5)
+    end
+
+    test 'stop_phase drains log events queued after reload' do
+      release = Queue.new
+      Timeout.timeout(5) { @engine.reload_config(log_config('new-input')) }
+      output = log_output
+      # Hold the first event in the output so the second stays queued until shutdown begins.
+      output.replenish = -> { release.pop }
+      graceful_stop = log_router.method(:graceful_stop)
+      stub(log_router).graceful_stop do
+        release.close
+        graceful_stop.call
+      end
+
+      logger = @engine.root_agent.inputs.first.log
+      logger.info 'queued log event', test_log_event: 'first'
+      logger.info 'queued log event', test_log_event: 'second'
+      Timeout.timeout(5) { @engine.send(:stop_phase, @engine.root_agent) }
+
+      assert_equal 2, output.events.size
+      assert_equal %w[first second], [output.events.pop(true), output.events.pop(true)]
+    ensure
+      release.close
+    end
   end
 
   sub_test_case '#reload_config' do

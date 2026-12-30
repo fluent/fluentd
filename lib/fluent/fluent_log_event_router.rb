@@ -90,6 +90,8 @@ module Fluent
     end
 
     def start
+      return if @thread
+
       @thread = Thread.new do
         $log.disable_events(Thread.current)
 
