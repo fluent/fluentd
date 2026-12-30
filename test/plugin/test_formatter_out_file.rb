@@ -120,4 +120,32 @@ class OutFileFormatterTest < ::Test::Unit::TestCase
 
     assert_equal("#{JSON.generate(record)}#{newline}", formatted)
   end
+
+  data(
+    'binary' => ["\u3042".b, "\u3042"],
+    'invalid UTF-8' => ["a\xEDb", "a\uFFFDb"],
+    'invalid UTF-8 in binary' => ["\u3042\xED".b, "\u3042\uFFFD"],
+  )
+  def test_format_string_that_json_rejects(data)
+    value, expected = data
+    d = create_driver('output_tag' => false, 'output_time' => false)
+    formatted = d.instance.format(tag, @time, {value => [value, {'k' => value}], 'n' => 1})
+
+    assert_equal(%Q({"#{expected}":["#{expected}",{"k":"#{expected}"}],"n":1}#{@default_newline}), formatted)
+  end
+
+  def test_format_deep_record_with_invalid_string
+    record = 10_000.times.inject({}) { |nested, _| {'k' => nested} }
+    d = create_driver
+
+    assert_raise(JSON::NestingError) do
+      d.instance.format(tag, @time, {'invalid' => "\xED", 'deep' => record})
+    end
+  end
+
+  def test_format_value_that_json_does_not_have
+    assert_raise(JSON::GeneratorError) do
+      create_driver.instance.format(tag, @time, {'k' => Float::NAN})
+    end
+  end
 end
