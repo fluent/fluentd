@@ -708,8 +708,7 @@ module Fluent::Plugin
         end
         @cors_allow_origins.any? do |origin|
           # An origin without "*" only matches exactly, which was checked above.
-          # A `null` entry, needed before v1.19.0 to allow a request without
-          # the Origin header, is not a pattern.
+          # Skip an entry that is not a string, such as `null` in an old configuration.
           next false unless origin.is_a?(String) && origin.include?("*")
 
           (start_str, end_str) = origin.split("*", 2)
