@@ -47,6 +47,33 @@ class CSVParserTest < ::Test::Unit::TestCase
     }
   end
 
+  data('normal' => :normal, 'fast' => :fast)
+  def test_literal_space_delimiter(engine)
+    d = create_driver('keys' => 'user,tag,path,status', 'delimiter' => ' ', 'parser_engine' => engine.to_s)
+    d.instance.parse("alice  \"a  b\" 200") do |_time, record|
+      assert_equal({'user' => 'alice', 'tag' => nil, 'path' => 'a  b', 'status' => '200'}, record)
+    end
+    d.instance.parse("bob x\ty / 304") do |_time, record|
+      assert_equal({'user' => 'bob', 'tag' => "x\ty", 'path' => '/', 'status' => '304'}, record)
+    end
+  end
+
+  data('normal' => :normal, 'fast' => :fast)
+  def test_ignore_columns_without_keys(engine)
+    d = create_driver('keys' => 'key1,key2', 'parser_engine' => engine.to_s)
+    d.instance.parse('a,b,c') do |_time, record|
+      assert_equal({'key1' => 'a', 'key2' => 'b'}, record)
+    end
+
+    d = create_driver('keys' => 'key1,key2', 'delimiter' => ' ', 'parser_engine' => engine.to_s)
+    d.instance.parse('x  y') do |_time, record|
+      assert_equal({'key1' => 'x', 'key2' => nil}, record)
+    end
+    d.instance.parse('x "a b" y') do |_time, record|
+      assert_equal({'key1' => 'x', 'key2' => 'a b'}, record)
+    end
+  end
+
   def test_parse_with_keep_time_key
     d = create_driver(
                      'keys'=>'time',
@@ -185,16 +212,6 @@ class CSVParserTest < ::Test::Unit::TestCase
       assert_nothing_raised {
         # generate broken record
         fast.instance.parse(text) { |t, r| }
-      }
-
-      # incorrect the number of column
-      text = 'a,b,c'
-      expected = {"key1" => 'a', "key2" => 'b'}
-      normal.instance.parse(text) { |t, r|
-        assert_equal expected, r
-      }
-      fast.instance.parse(text) { |t, r|
-        assert_not_equal expected, r
       }
 
       # quotes in the middle of a quoted value keep the following columns
