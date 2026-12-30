@@ -41,6 +41,15 @@ class BufferMetadataTest < Test::Unit::TestCase
       end
     end
 
+    test 'comparison of variables distinguishes nil from false, and an integer from an equal float' do
+      m = meta
+      [[200, 200.0], [nil, false]].each do |a, b|
+        result = m.cmp_variables({a: a}, {a: b})
+        assert_not_equal(0, result)
+        assert_equal(-result, m.cmp_variables({a: b}, {a: a}))
+      end
+    end
+
     test 'comparison of metadata should be stable' do
       n = Time.now.to_i
 

@@ -126,7 +126,7 @@ module Fluent
               end
             end
 
-            0
+            v1.hash <=> v2.hash # different chunks must not be equal, e.g. 200 and 200.0
           end
         end
 
