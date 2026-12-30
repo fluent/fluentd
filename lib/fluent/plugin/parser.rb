@@ -263,7 +263,11 @@ module Fluent
                  when 'string' then ->(v){ v.to_s }
                  when 'integer' then ->(v){ v.to_i rescue v.to_s.to_i }
                  when 'float' then ->(v){ v.to_f rescue v.to_s.to_f }
-                 when 'bool' then ->(v){ TRUTHY_VALUES.include?(v.to_s.downcase) }
+                 when 'bool'
+                   ->(v) do
+                     s = v.to_s
+                     s.valid_encoding? && TRUTHY_VALUES.include?(s.downcase)
+                   end
                  when 'time'
                    # comma-separated: time:[timezone:]time_format
                    # time_format is unixtime/float/string-time-format
