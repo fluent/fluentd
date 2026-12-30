@@ -977,6 +977,7 @@ class OutputTest < Test::Unit::TestCase
       'the clock changes twice in a range' => ['America/Havana', '275d', '2021-11-09 17:00:00 -0500', '2021-03-14 01:00:00 -0400'],
       'part of an hour is skipped' => ['Pacific/Chatham', '1h', '2023-09-24 03:50:00 +1345', '2023-09-24 03:45:00 +1345'],
       'part of an hour is repeated' => ['Pacific/Chatham', '1h', '2023-04-02 02:50:00 +1245', '2023-04-02 02:45:00 +1245'],
+      'the zone has no clock changes' => ['Etc/UTC', '1d', '2023-03-12 08:00:00 +0000', '2023-03-12 00:00:00 +0000'],
     )
     test '#calculate_timekey returns the start of the local time range around daylight saving time changes' do |(zone, timekey, time, expected)|
       ['UTC', 'UTC-9', 'UTC+5'].each do |process_zone|
