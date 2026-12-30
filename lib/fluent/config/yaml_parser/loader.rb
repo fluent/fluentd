@@ -58,8 +58,7 @@ module Fluent
 
           config = path.open do |f|
             doc = Psych.parse(f)
-            result = doc ? visitor.accept(doc) : nil
-            result.nil? ? {} : result
+            doc ? visitor.accept(doc) : {}
           end
 
           @on_file_parsed&.call(File.expand_path(path.to_s))

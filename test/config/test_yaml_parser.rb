@@ -916,5 +916,21 @@ class YamlParserTest < Test::Unit::TestCase
       config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_comment_only_file.yaml")
       assert_equal(0, config.elements.size)
     end
+
+    def test_include_null_document_as_section
+      write_config "#{TMP_DIR}/disabled.yaml", <<~EOS
+        ---
+        # $type: forward
+      EOS
+      write_config "#{TMP_DIR}/test_include_null_document_as_section.yaml", <<~EOS
+        config:
+          - source: !include disabled.yaml
+          - source:
+              $type: sample
+              tag: t
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_include_null_document_as_section.yaml")
+      assert_equal(['sample'], config.elements.map { |e| e['@type'] })
+    end
   end
 end
