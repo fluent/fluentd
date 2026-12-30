@@ -735,4 +735,50 @@ class ExecFilterOutputTest < Test::Unit::TestCase
     assert_equal [logged_line], log_events.map { |record| record["line"] }
     assert_nothing_raised { JSON.generate(log_events.first) }
   end
+
+  test 'does not log a line that does not match the pattern when it receives fluent.warn events' do
+    d = create_driver %[
+      command ruby -e 'STDOUT.sync = true; STDIN.gets; puts "zzz", "c 3"'
+      tag test
+      <format>
+        @type tsv
+        keys message
+      </format>
+      <parse>
+        @type regexp
+        expression /^(?<name>[a-z]) (?<value>[0-9])$/
+      </parse>
+    ]
+    d.run(default_tag: 'fluent.warn', expect_emits: 1, timeout: 10) do
+      d.feed({"message" => "x"})
+    end
+
+    assert_equal [{"name" => "c", "value" => "3"}], d.events.map { |_tag, _time, record| record }
+    assert_equal 0, d.logs.count { |log| log.include?("pattern not matched") }
+  end
+
+  test 'suppress_error_log_interval limits the warning for lines that do not match the pattern' do
+    d = create_driver %[
+      command ruby -e 'STDOUT.sync = true; STDIN.gets; puts "zzz", "yyy", "xxx", "c 3"'
+      tag test
+      suppress_error_log_interval 60
+      <extract>
+        tag_key name
+      </extract>
+      <format>
+        @type tsv
+        keys message
+      </format>
+      <parse>
+        @type regexp
+        expression /^(?<name>[a-z]) (?<value>[0-9])$/
+      </parse>
+    ]
+    d.run(default_tag: 'input.test', expect_emits: 1, timeout: 10) do
+      d.feed({"message" => "x"})
+    end
+
+    assert_equal [["c", {"value" => "3"}]], d.events.map { |tag, _time, record| [tag, record] }
+    assert_equal 1, d.logs.count { |log| log.include?("pattern not matched") }
+  end
 end

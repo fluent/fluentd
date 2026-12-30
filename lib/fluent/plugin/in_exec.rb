@@ -111,7 +111,7 @@ module Fluent::Plugin
               if record
                 on_record(time, record)
               else
-                log.warn "pattern not matched", line: loggable_message(line)
+                log.on_warn { log.warn "pattern not matched", line: loggable_message(line) }
               end
             end
           rescue Fluent::Plugin::Parser::ParserError => e
