@@ -114,6 +114,9 @@ class TimeParserTest < ::Test::Unit::TestCase
       '2023-10-29 02:30:00' => '2023-10-29 01:30:00 UTC', # occurs twice
       '2023-10-29 03:00:00' => '2023-10-29 02:00:00 UTC',
     }],
+    'Pacific/Auckland, start' => ['Pacific/Auckland', {
+      '2023-09-24 02:30:00' => '2023-09-23 14:30:00 UTC', # skipped
+    }],
   )
   def test_parse_time_with_timezone_name_around_daylight_saving_time(data)
     timezone, times = data
