@@ -702,11 +702,11 @@ class ParserFilterTest < Test::Unit::TestCase
         expected_error_records: [{"message" => "INFO started\nbroken line", "host" => "localhost"}],
       },
       "with nested key_name and reserve_data" => {
-        key_name: "$.log.message",
+        key_name: "$.log.body.message",
         additional_config: "reserve_data",
-        records: [{"log" => {"message" => "INFO started\nbroken line"}, "host" => "localhost"}],
-        expected_records: [{"log" => {}, "host" => "localhost", "level" => "INFO", "text" => "started"}, {"log" => {}, "host" => "localhost"}],
-        expected_error_records: [{"log" => {"message" => "INFO started\nbroken line"}, "host" => "localhost"}],
+        records: [{"log" => {"body" => {"message" => "INFO started\nbroken line"}}, "host" => "localhost"}],
+        expected_records: [{"log" => {"body" => {}}, "host" => "localhost", "level" => "INFO", "text" => "started"}, {"log" => {"body" => {}}, "host" => "localhost"}],
+        expected_error_records: [{"log" => {"body" => {"message" => "INFO started\nbroken line"}}, "host" => "localhost"}],
       },
       "with array index and reserve_data" => {
         key_name: "$.list[0]",
@@ -732,6 +732,26 @@ class ParserFilterTest < Test::Unit::TestCase
         **data.except(:key_name, :additional_config),
         expected_errors: [ParserError.new("pattern not matched with data 'INFO started\nbroken line'")],
       )
+    end
+
+    def test_error_label_removes_parent_of_nested_key_name
+      driver = create_driver(<<~EOC)
+        key_name $.a.b.c.message
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type json
+        </parse>
+      EOC
+      stub(driver.instance.router).emit_error_event do |_tag, _time, record, _error|
+        record["a"].delete("b")
+      end
+
+      driver.run do
+        driver.feed(@tag, event_time, {"a" => {"b" => {"c" => {"message" => '[1, {"x": 1}]'}}}, "host" => "localhost"})
+      end
+
+      assert_equal([{"a" => {}, "host" => "localhost"}, {"a" => {}, "host" => "localhost", "x" => 1}], driver.filtered_records)
     end
 
     def test_multiline_remove_only_parsed_array_element

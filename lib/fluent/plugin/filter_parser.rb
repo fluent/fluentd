@@ -118,10 +118,12 @@ module Fluent::Plugin
       keys = @accessor.keys
       if keys.is_a?(Array)
         container = copy
-        keys[0...-1].each do |key|
-          child = container[key].dup
-          container[key] = child
-          container = child
+        keys.each_cons(2) do |key, next_key|
+          child = container[key]
+          # A filter in the @ERROR label may have removed or replaced a parent.
+          return copy unless child.is_a?(Hash) || (child.is_a?(Array) && next_key.is_a?(Integer))
+
+          container = container[key] = child.dup
         end
       end
       @accessor.delete(copy)
