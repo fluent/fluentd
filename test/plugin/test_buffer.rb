@@ -1534,6 +1534,22 @@ class BufferTest < Test::Unit::TestCase
       # Invariant: stage_size equals the real total size of the staged chunks.
       assert_equal @p.stage.values.map(&:bytesize).sum, @p.stage_size
     end
+
+    test '#write keeps all records when a record does not fit in an unstaged chunk in write_step_by_step' do
+      dm4 = @p.metadata(timekey: Time.parse('2016-04-11 16:40:00 +0000').to_i)
+      queued = @p.queue.dup
+
+      # chunk_limit_size is 1024.
+      # 1. "a" fills up the staged chunk.
+      # 2. "b" goes to an unstaged chunk, where "c" does not fit anymore.
+      # 3. "c" must go to another unstaged chunk.
+      @p.write({dm4 => ["a" * 1000, "b" * 600, "c" * 600]})
+
+      assert_equal ["a" * 1000, "b" * 600], (@p.queue - queued).map(&:read)
+      assert_equal "c" * 600, @p.stage[dm4].read
+      assert_equal @p.stage.values.map(&:bytesize).sum, @p.stage_size
+      assert_equal @p.queue.map(&:bytesize).sum, @p.queue_size
+    end
   end
 
   sub_test_case 'with configuration includes chunk_limit_records' do

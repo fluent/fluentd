@@ -932,14 +932,19 @@ module Fluent
                     # As already processed content is kept after rollback, then unstaged chunk should be queued.
                     # After that, re-process current split again.
                     # New chunk should be allocated, to do it, modify @stage and so on.
-                    synchronize do
-                      @stage.delete(modified_metadata)
-                      # Subtract this chunk's already-counted staged bytes here;
-                      # otherwise @stage_size leaks upward over the buffer's lifetime.
-                      @stage_size_metrics.sub(original_bytesize) if chunk.staged?
+                    # Only a staged chunk can be replaced by a new staged one. After an unstaged chunk, the next one
+                    # must be unstaged too. Otherwise #write would overwrite it in @stage, because its key is the
+                    # metadata of this chunk, whose seq is reset to 0.
+                    if chunk.staged?
+                      synchronize do
+                        @stage.delete(modified_metadata)
+                        # Subtract this chunk's already-counted staged bytes here;
+                        # otherwise @stage_size leaks upward over the buffer's lifetime.
+                        @stage_size_metrics.sub(original_bytesize)
+                      end
+                      staged_chunk_used = false
+                      chunk.unstaged!
                     end
-                    staged_chunk_used = false
-                    chunk.unstaged!
                     break
                   end
                 end
