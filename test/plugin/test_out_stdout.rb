@@ -60,6 +60,33 @@ class StdoutOutputTest < Test::Unit::TestCase
       assert_equal "#{t} test: {\"test\":\"test\"}\n", out
     end
 
+    test 'raise an error for an invalid time_format' do
+      assert_raise(ArgumentError) do
+        create_driver(CONFIG + <<-CONF)
+          <format>
+            @type stdout
+            time_format %Y-%
+          </format>
+        CONF
+      end
+    end
+
+    test 'format Time objects in local time' do
+      d = create_driver(CONFIG + <<-CONF)
+        <format>
+          @type stdout
+          time_format %Y-%m-%d %H:%M:%S %z
+        </format>
+      CONF
+
+      with_timezone('UTC-9') do
+        first = d.instance.formatter.format('test', Time.at(1_600_000_000).utc, {'test' => 'test'})
+        second = d.instance.formatter.format('test', Time.at(1_600_000_001).utc, {'test' => 'test'})
+        assert_equal "2020-09-13 21:26:40 +0900 test: {\"test\":\"test\"}\n", first
+        assert_equal "2020-09-13 21:26:41 +0900 test: {\"test\":\"test\"}\n", second
+      end
+    end
+
     test 'emit with default configuration' do
       d = create_driver
       time = event_time()

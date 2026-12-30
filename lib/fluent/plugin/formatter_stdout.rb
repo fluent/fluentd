@@ -29,6 +29,8 @@ module Fluent
         super
 
         @time_formatter = Fluent::TimeFormatter.new(@time_format || TIME_FORMAT)
+        # Validate the format during configuration, before the first event.
+        @time_formatter.format_nocache(Time.now)
         @sub_formatter = Plugin.new_formatter(@output_type, parent: self.owner)
         @sub_formatter.configure(conf)
       end
@@ -39,7 +41,7 @@ module Fluent
       end
 
       def format(tag, time, record)
-        "#{@time_formatter.format(time)} #{tag}: #{@sub_formatter.format(tag, time, record).chomp}\n"
+        "#{@time_formatter.format_nocache(Time.at(time).localtime)} #{tag}: #{@sub_formatter.format(tag, time, record).chomp}\n"
       end
 
       def stop
