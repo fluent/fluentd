@@ -96,7 +96,7 @@ module Fluent
           end
 
           def _register_domain(name, &block)
-            @domain_types.merge!({ name => [name, block] })
+            @domain_types = @domain_types.merge({ name => [name, block] })
           end
 
           def revive_hash(hash, o)
