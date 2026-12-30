@@ -102,6 +102,38 @@ class TimeParserTest < ::Test::Unit::TestCase
     end
   end
 
+  data('Strptime' => '%Y-%m-%d %H:%M:%S',
+       'Time.strptime' => '%Y-%m-%d %T')
+  def test_parse_time_that_process_timezone_skips(format)
+    # The clock goes from 02:00 to 03:00 on 2023-03-12 in America/New_York.
+    with_timezone('America/New_York') do
+      {
+        [false, nil] => '2023-03-12 02:30:00 UTC',
+        [nil, '+09:00'] => '2023-03-11 17:30:00 UTC',
+        [nil, 'Asia/Tokyo'] => '2023-03-11 17:30:00 UTC',
+      }.each do |(localtime, timezone), expected|
+        parser = Fluent::TimeParser.new(format, localtime, timezone)
+        assert_equal(expected, Time.at(parser.parse('2023-03-12 02:30:00').to_i).utc.to_s, timezone)
+      end
+    end
+  end
+
+  def test_parse_epoch_with_timezone
+    with_timezone('Asia/Tokyo') do
+      assert_equal(1678555800, Fluent::TimeParser.new('%s', nil, '+09:00').parse('1678555800').to_i)
+    end
+  end
+
+  def test_parse_time_without_date_uses_date_of_process_timezone
+    Timecop.freeze(Time.parse('2026-12-30 23:00:00 UTC')) do
+      with_timezone('Asia/Tokyo') do
+        # Strptime does not support %T, so Time.strptime with the frozen time is used.
+        parser = Fluent::TimeParser.new('%T', nil, '+09:00')
+        assert_equal('2026-12-30 22:59:59 UTC', Time.at(parser.parse('07:59:59').to_i).utc.to_s)
+      end
+    end
+  end
+
   sub_test_case 'TimeMixin::Parser' do
     class DummyForTimeParser
       include Fluent::Configurable
