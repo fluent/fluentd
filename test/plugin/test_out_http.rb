@@ -466,6 +466,10 @@ class HTTPOutputTest < Test::Unit::TestCase
       }
     end
 
+    teardown do
+      FileUtils.rm_rf(TMP_DIR)
+    end
+
     def test_basic_auth
       d = create_driver(config + %[
         <auth>
