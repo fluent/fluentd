@@ -781,4 +781,42 @@ class ExecFilterOutputTest < Test::Unit::TestCase
     assert_equal [["c", {"value" => "3"}]], d.events.map { |tag, _time, record| [tag, record] }
     assert_equal 1, d.logs.count { |log| log.include?("pattern not matched") }
   end
+
+  test 'does not log a line that does not match the pattern when it is a secondary output' do
+    d = create_driver %[
+      command ruby -e 'STDIN.read'
+      tag test
+      <format>
+        @type tsv
+        keys message
+      </format>
+      <parse>
+        @type none
+      </parse>
+      <secondary>
+        @type exec_filter
+        command ruby -e 'STDOUT.sync = true; STDIN.gets; puts "zzz", "c 3"'
+        tag test
+        <format>
+          @type tsv
+          keys message
+        </format>
+        <parse>
+          @type regexp
+          expression /^(?<name>[a-z]) (?<value>[0-9])$/
+        </parse>
+      </secondary>
+    ]
+    secondary = d.instance.secondary
+    logs = secondary.log.out.logs
+    d.run(expect_emits: 1, timeout: 10) do
+      waiting(10) { sleep 0.1 until secondary.instance_variable_get(:@children).first.writeio }
+      chunk = Fluent::Plugin::Buffer::MemoryChunk.new(Fluent::Plugin::Buffer::Metadata.new(nil, nil, nil))
+      chunk.append(["x\n"])
+      secondary.write(chunk)
+    end
+
+    assert_equal [{"name" => "c", "value" => "3"}], d.events.map { |_tag, _time, record| record }
+    assert_equal 0, logs.count { |log| log.include?("pattern not matched") }
+  end
 end

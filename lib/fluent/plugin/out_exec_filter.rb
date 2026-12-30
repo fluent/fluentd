@@ -173,6 +173,8 @@ module Fluent::Plugin
       @suppress_error_log_interval ||= 0
       @next_log_time = Time.now.to_i
       @next_unmatched_log_time = 0
+      # A secondary gets chunks that the primary formatted, so #format does not see their tags.
+      @receives_warn_events = as_secondary
     end
 
     def multi_workers_ready?
