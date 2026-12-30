@@ -988,6 +988,20 @@ class BufferTest < Test::Unit::TestCase
       assert_equal [@dm2,@dm3,@dm0,@dm1], @p.stage.keys
     end
 
+    test '#write stages separate chunks for mixed types in a chunk key' do
+      assert_equal [@dm2,@dm3], @p.stage.keys
+
+      integer_status = @p.metadata(variables: {status: 200})
+      string_status = @p.metadata(variables: {status: "200"})
+      unknown_status = @p.metadata(variables: {status: "unknown"})
+      @p.write({ integer_status => ["integer"], string_status => ["string"], unknown_status => ["unknown"] })
+
+      assert_equal [@dm2,@dm3,integer_status,string_status,unknown_status], @p.stage.keys
+      assert_equal "integer", @p.stage[integer_status].read
+      assert_equal "string", @p.stage[string_status].read
+      assert_equal "unknown", @p.stage[unknown_status].read
+    end
+
     test '#write does not commit on any chunks if any append operation on chunk fails' do
       assert_equal [@dm0,@dm1,@dm1], @p.queue.map(&:metadata)
       assert_equal [@dm2,@dm3], @p.stage.keys
