@@ -164,6 +164,24 @@ module Fluent::Plugin
           return
         end
 
+        check_rotation
+        read_more
+      end
+
+      # Resume a throttled read without flushing a multiline event ahead of
+      # its continuation or starting a new group period on an idle file.
+      def retry_group_read
+        return true if pending?
+
+        stat = check_rotation
+        return false if detached? || rotate_wait? || !@io_handler.respond_to?(:read_to_end?)
+        return false if stat && @io_handler.read_to_end?(stat)
+
+        @io_handler.on_notify
+        stat ? !@io_handler.read_to_end?(stat) : work_left?
+      end
+
+      private def check_rotation
         begin
           stat = @stat_file ? @stat_file.call(@path) : Fluent::FileWrapper.stat(@path)
         rescue Errno::ENOENT, Errno::EACCES
@@ -172,7 +190,7 @@ module Fluent::Plugin
         end
 
         @rotate_handler.on_notify(stat) if @rotate_handler
-        read_more
+        stat
       end
 
       def complete_async(success, resume: true)
