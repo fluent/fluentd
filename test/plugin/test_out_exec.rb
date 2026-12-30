@@ -272,6 +272,7 @@ class ExecOutputTest < Test::Unit::TestCase
         delayed_commit_timeout 1s
       </buffer>
     ])
+    d.end_if { d.instance.buffer.queue_size == 0 }
     d.run(default_tag: 'test', flush: true, shutdown: false) do
       d.feed(event_time('2011-01-02 13:14:15.123'), {'k1' => 'v1'})
     end
