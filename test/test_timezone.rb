@@ -111,4 +111,24 @@ class TimezoneTest < ::Test::Unit::TestCase
       assert_equal 32400, offset.call(time), time.inspect
     end
   end
+
+  def test_formatter_with_a_zone_name_around_daylight_saving_time
+    format = '%Y-%m-%dT%H:%M:%S%z'
+    # DST starts at 1678604400 (2023-03-12 07:00 UTC) in America/New_York.
+    times = [1678604399, 1678604400, 1678622400]
+    # The process time zone must not be UTC. In UTC, the result is correct without getutc.
+    with_timezone('UTC-09') do
+      {
+        format => ['2023-03-12T01:59:59-0500', '2023-03-12T03:00:00-0400', '2023-03-12T08:00:00-0400'],
+        Strftime.new(format) => ['2023-03-12T01:59:59-0500', '2023-03-12T03:00:00-0400', '2023-03-12T08:00:00-0400'],
+        nil => ['2023-03-12T01:59:59-05:00', '2023-03-12T03:00:00-04:00', '2023-03-12T08:00:00-04:00'],
+      }.each do |f, expected|
+        formatter = Fluent::Timezone.formatter('America/New_York', f)
+        assert_equal expected, times.map { |time| formatter.call(time) }, f.inspect
+      end
+
+      offset = Fluent::Timezone.utc_offset('America/New_York')
+      assert_equal [-18000, -14400, -14400], times.map { |time| offset.call(time) }
+    end
+  end
 end
