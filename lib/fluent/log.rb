@@ -17,6 +17,7 @@
 require 'forwardable'
 require 'logger'
 require 'fluent/platform'
+require 'fluent/json_generator'
 
 module Fluent
   class Log
@@ -609,6 +610,8 @@ module Fluent
           record[key] = record[key].inspect unless record[key].respond_to?(:to_msgpack)
         }
         record['message'] = message.dup
+        # Outputs can make JSON from a log event, and JSON.generate rejects strings that are not valid UTF-8.
+        record = JSONGenerator.to_utf8(record) rescue record
         @engine.push_log_event("#{LOG_EVENT_TAG_PREFIX}.#{level}", Fluent::EventTime.from_time(time), record)
       end
 

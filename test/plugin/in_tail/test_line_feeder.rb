@@ -683,7 +683,7 @@ class IntailLineFeederTest < Test::Unit::TestCase
       end
 
       assert_equal(1, records.size)
-      assert_equal('日本 失敗'.encode(encoding), records.first['line'])
+      assert_equal('日本 失敗', records.first['line'])
       event = JSON.parse(JSON.generate(records.first))
       assert_equal('日本 失敗', event['line'])
       assert_include(event['error'], '日本')
@@ -793,7 +793,7 @@ class IntailLineFeederTest < Test::Unit::TestCase
       end
 
       assert_equal(1, records.size)
-      assert_same(message, records.first['error'])
+      assert_equal(text.encode(Encoding::UTF_8), records.first['error'])
       assert_include(records.first['message'], 'error=[parser diagnostic]')
     end
 

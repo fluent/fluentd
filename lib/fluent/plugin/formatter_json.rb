@@ -16,7 +16,7 @@
 
 require 'fluent/plugin/formatter'
 require 'fluent/oj_options'
-require 'fluent/plugin/json_generator'
+require 'fluent/json_generator'
 
 module Fluent
   module Plugin
