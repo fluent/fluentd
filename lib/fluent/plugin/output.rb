@@ -235,7 +235,7 @@ module Fluent
         @simple_chunking = nil
         @chunk_keys = @chunk_key_accessors = @chunk_key_time = @chunk_key_tag = nil
         @flush_mode = nil
-        @timekey_zone = nil
+        @timekey_zone = @timekey_tzinfo = nil
 
         @retry_for_error_chunk = false
       end
@@ -352,8 +352,11 @@ module Fluent
               raise Fluent::ConfigError, "timekey should be greater than 0. current timekey: #{@timekey}"
             end
             @timekey_use_utc = @buffer_config.timekey_use_utc
-            @offset = Fluent::Timezone.utc_offset(@timekey_zone)
-            @calculate_offset = @offset.respond_to?(:call) ? @offset : nil
+            if Fluent::Timezone::NAME_PATTERN.match?(@timekey_zone)
+              @timekey_tzinfo = TZInfo::Timezone.get(@timekey_zone)
+            else
+              @offset = Fluent::Timezone.utc_offset(@timekey_zone)
+            end
             @output_time_formatter_cache = {}
           end
 
@@ -1029,12 +1032,37 @@ module Fluent
       def calculate_timekey_without_cache(time, time_int = time.to_i)
         if @timekey_use_utc
           (time_int - (time_int % @timekey)).to_i
+        elsif @timekey_tzinfo
+          calculate_timekey_in_named_zone(time_int)
         else
-          offset = @calculate_offset ? @calculate_offset.call(time) : @offset
-          (time_int - ((time_int + offset) % @timekey)).to_i
+          (time_int - ((time_int + @offset) % @timekey)).to_i
         end
       end
       protected :calculate_timekey_without_cache
+
+      def calculate_timekey_in_named_zone(time)
+        period = @timekey_tzinfo.period_for_utc(Time.at(time).utc)
+        offset = period.utc_total_offset
+        local_time = time + offset
+        local_start = local_time - local_time % @timekey
+        range_start = local_start - offset
+
+        transition = period.start_transition
+        return range_start.to_i if transition.nil?
+
+        changed_at = transition.at.to_i
+        return range_start.to_i if range_start > changed_at
+
+        # The range started before the clock changed, or the clock skipped its start.
+        # It starts at the change if the clock went back into a range that has already ended.
+        previous_offset = transition.previous_offset.utc_total_offset
+        in_same_range = (local_start...local_start + @timekey).cover?(changed_at - 1 + previous_offset)
+        repeats_whole_range = previous_offset - offset >= @timekey
+        return changed_at if !in_same_range || repeats_whole_range
+
+        calculate_timekey_in_named_zone(changed_at - 1)
+      end
+      private :calculate_timekey_in_named_zone
 
       def chunk_for_test(tag, time, record)
         require 'fluent/plugin/buffer/memory_chunk'
@@ -1632,10 +1660,15 @@ module Fluent
                 timekey_unit = @buffer_config.timekey
                 timekey_wait = @buffer_config.timekey_wait
                 current_timekey = now_int - now_int % timekey_unit
+                # A range can be longer or shorter than timekey when daylight saving time starts or ends.
+                open_timekey = @timekey_tzinfo ? calculate_timekey_in_named_zone(now_int - timekey_wait) : nil
                 @buffer.enqueue_all do |metadata, _chunk|
                   timekey = metadata.timekey
                   # Restored file chunks can predate the addition of a time chunk key.
-                  timekey.nil? || (timekey < current_timekey && timekey + timekey_unit + timekey_wait <= now_int)
+                  next true if timekey.nil?
+                  next timekey < open_timekey if open_timekey
+
+                  timekey < current_timekey && timekey + timekey_unit + timekey_wait <= now_int
                 end
               end
             rescue => e
