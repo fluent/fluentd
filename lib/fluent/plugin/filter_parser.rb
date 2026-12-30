@@ -121,12 +121,15 @@ module Fluent::Plugin
         keys.each_cons(2) do |key, next_key|
           child = container[key]
           # A filter in the @ERROR label may have removed or replaced a parent.
-          return copy unless child.is_a?(Hash) || (child.is_a?(Array) && next_key.is_a?(Integer))
+          return copy if !child.respond_to?(:dig) || (child.is_a?(Array) && !next_key.is_a?(Integer))
 
           container = container[key] = child.dup
         end
       end
       @accessor.delete(copy)
+      copy
+    rescue
+      # A replaced parent may not have the next key, e.g. a Struct without that member.
       copy
     end
 

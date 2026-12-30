@@ -1,4 +1,5 @@
 require_relative '../helper'
+require 'csv'
 require 'timecop'
 require 'fluent/test/driver/filter'
 require 'fluent/plugin/filter_parser'
@@ -752,6 +753,49 @@ class ParserFilterTest < Test::Unit::TestCase
       end
 
       assert_equal([{"a" => {}, "host" => "localhost"}, {"a" => {}, "host" => "localhost", "x" => 1}], driver.filtered_records)
+    end
+
+    def test_error_label_replaces_parent_of_nested_key_name_with_struct
+      driver = create_driver(<<~EOC)
+        key_name $.a.b.c.message
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type json
+        </parse>
+      EOC
+      replacement = Struct.new(:other).new(1)
+      stub(driver.instance.router).emit_error_event do |_tag, _time, record, _error|
+        record["a"]["b"] = replacement
+      end
+
+      driver.run do
+        driver.feed(@tag, event_time, {"a" => {"b" => {"c" => {"message" => '[1, {"x": 1}]'}}}})
+      end
+
+      assert_equal([{"a" => {"b" => replacement}}, {"a" => {"b" => replacement}, "x" => 1}], driver.filtered_records)
+    end
+
+    data("Struct" => Struct.new(:body).new({"message" => '{"x": 1}', "id" => 1}),
+         "CSV::Row" => CSV::Row.new(["body"], [{"message" => '{"x": 1}', "id" => 1}]))
+    def test_remove_nested_key_name_below_parent_other_than_hash(parent)
+      driver = create_driver(<<~EOC)
+        key_name $.log.body.message
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type json
+        </parse>
+      EOC
+
+      driver.run do
+        driver.feed(@tag, event_time, {"log" => parent})
+      end
+
+      record = driver.filtered_records.first
+      assert_equal({"id" => 1}, record["log"]["body"])
+      assert_equal(1, record["x"])
+      assert_equal('{"x": 1}', parent["body"]["message"])
     end
 
     def test_multiline_remove_only_parsed_array_element
