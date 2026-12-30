@@ -608,7 +608,7 @@ module Fluent
         record.keys.each {|key|
           record[key] = record[key].inspect unless record[key].respond_to?(:to_msgpack)
         }
-        if (wid = get_worker_id(type)) && !record.key?('worker_id')
+        if (wid = get_worker_id(type)) && !record.key?('worker_id') && !record.key?(:worker_id)
           record['worker_id'] = wid
         end
         record['message'] = message.dup

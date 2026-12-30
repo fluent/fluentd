@@ -1129,6 +1129,13 @@ class PluginLoggerTest < Test::Unit::TestCase
       mock(Fluent::Engine).push_log_event('fluent.info', anything, {'worker_id' => nil, 'message' => 'yaaay worker_id=nil'})
       @logger.info "yaaay", worker_id: nil
     end
+
+    test 'log events preserve the worker id in optional_attrs' do
+      @logger.enable_event
+      @logger.optional_attrs = { worker_id: 99 }
+      mock(Fluent::Engine).push_log_event('fluent.info', anything, {worker_id: 99, 'message' => 'yaaay worker_id=99'})
+      @logger.info "yaaay"
+    end
   end
 
   sub_test_case "workers process type" do
