@@ -66,6 +66,7 @@ module Fluent::Plugin
       placeholder_expander_params = {
         log: log,
         auto_typecast: @auto_typecast,
+        record_map: map,
       }
       @placeholder_expander =
         if @enable_ruby
@@ -207,21 +208,20 @@ module Fluent::Plugin
       def initialize(params)
         @log = params[:log]
         @auto_typecast = params[:auto_typecast]
-        @used_placeholders = nil
+        # Preparing all placeholders for every event is costly, so prepare only the ones in the record map.
+        # Some third-party plugins use this class without the record map. They need all placeholders.
+        @used_placeholders = parse_placeholders(params[:record_map]) if params[:record_map]
       end
 
       def time_value(time)
         Time.at(time).to_s if @used_placeholders.nil? || @used_placeholders.has_key?('${time}')
       end
 
-      # Find the placeholders in the record map, because preparing all of them for every event is costly.
       def preprocess_map(value, force_stringify = false)
-        @used_placeholders = find_placeholders(value).to_h { |placeholder| [placeholder, parse_placeholder(placeholder)] }.compact
         value
       end
 
       def prepare_placeholders(placeholder_values)
-        # Some third-party plugins use this class without #preprocess_map. They need all placeholders.
         return prepare_used_placeholders(placeholder_values) if @used_placeholders
 
         placeholders = {}
@@ -264,6 +264,10 @@ module Fluent::Plugin
       end
 
       private
+
+      def parse_placeholders(record_map)
+        find_placeholders(record_map).to_h { |placeholder| [placeholder, parse_placeholder(placeholder)] }.compact
+      end
 
       def find_placeholders(value)
         case value
@@ -397,6 +401,8 @@ module Fluent::Plugin
           return instance_eval(__str_to_eval__) if __method_name__ == :__not_compiled__
           __send__(__method_name__, tag, time, record, tag_parts, tag_prefix, tag_suffix, hostname)
         end
+
+        private
 
         # Compiling the expression for every event is costly.
         # This defines a method, because a cached lambda would share $~ and $1 between events and threads.

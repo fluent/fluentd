@@ -608,20 +608,24 @@ class RecordTransformerFilterTest < Test::Unit::TestCase
     end
 
     test 'only the placeholders in the record map are prepared' do
-      expander = Fluent::Plugin::RecordTransformerFilter::PlaceholderExpander.new(log: Fluent::Test::TestLogger.new)
-      values = {'tag' => 'a.b', 'tag_parts' => ['a', 'b'], 'time' => 'now', 'record' => {'k' => 1, 'unused' => 2}}
-      expander.preprocess_map({'x-${tag}' => ['${tag_parts[-1]}', {'y' => 'v=${record["k"]}'}], 'z' => 1})
+      expander = Fluent::Plugin::RecordTransformerFilter::PlaceholderExpander.new(
+        log: Fluent::Test::TestLogger.new,
+        record_map: {'x-${tag}' => ['${tag_parts[-1]}', {'y' => 'v=${record["k"]}'}], 'z' => 1}
+      )
+      values = {'tag' => 'a.b', 'tag_parts' => ['a', 'b'], 'time' => expander.time_value(@time), 'record' => {'k' => 1, 'unused' => 2}}
 
       assert_equal({'${tag}' => 'a.b', '${tag_parts[-1]}' => 'b', '${record["k"]}' => 1}, expander.prepare_placeholders(values))
+      assert_nil(values['time'])
     end
 
     # Some third-party plugins use this class directly.
-    test 'all placeholders are prepared without #preprocess_map' do
+    test 'all placeholders are prepared without the record map' do
       expander = Fluent::Plugin::RecordTransformerFilter::PlaceholderExpander.new(log: Fluent::Test::TestLogger.new)
+      maps = ['${other}', '${record["k"]}'].map { |str| expander.preprocess_map({'foo' => str}) }
       placeholders = expander.prepare_placeholders({'other' => 'x', 'tag_parts' => ['a'], 'record' => {'k' => 1}})
 
       assert_equal({'${other}' => 'x', '${tag_parts[0]}' => 'a', '${tag_parts[-1]}' => 'a', '${record["k"]}' => 1}, placeholders)
-      assert_equal('x-1', expander.expand('${other}-${record["k"]}', placeholders))
+      assert_equal(['x', '1'], maps.map { |map| expander.expand(map['foo'], placeholders) })
       assert_equal(Time.at(@time).to_s, expander.time_value(@time))
     end
 
