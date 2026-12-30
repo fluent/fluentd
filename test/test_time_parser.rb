@@ -136,6 +136,22 @@ class TimeParserTest < ::Test::Unit::TestCase
         assert_equal_event_time(event_time('2026-12-29 19:00:00 UTC'), Fluent::TimeParser.new(format, false, '-07:00').parse(value))
       end
     end
+
+    # %:z is for a numeric offset. For other values, timezone and utc work as before.
+    data('timezone and an unknown zone name' => ['Asia/Tokyo', 'JST', '03:00:00'],
+         'timezone and a zone name with two meanings' => ['Asia/Shanghai', 'CST', '04:00:00'],
+         'timezone and an offset with one digit' => ['Asia/Tokyo', '+9:00', '03:00:00'],
+         'numeric timezone and an unknown zone name' => ['+09:00', 'JST', '03:00:00'],
+         'utc and an offset after GMT' => [nil, 'GMT+00:00', '12:00:00'])
+    def test_timezone_is_used_when_value_of_colon_z_is_not_numeric_offset(data)
+      timezone, zone, expected = data
+      ['UTC', 'UTC-09', 'UTC+03'].each do |process_timezone|
+        with_timezone(process_timezone) do
+          parser = Fluent::TimeParser.new('%Y-%m-%dT%H:%M:%S%:z', false, timezone)
+          assert_equal_event_time(event_time("2026-12-29 #{expected} UTC"), parser.parse("2026-12-29T12:00:00#{zone}"))
+        end
+      end
+    end
   end
 
   sub_test_case 'TimeMixin::Parser' do
