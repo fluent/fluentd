@@ -89,15 +89,40 @@ class TimeParserTest < ::Test::Unit::TestCase
     assert_equal_event_time(time, event_time("2016-12-02 18:42:31.123456789 +01:00", format: '%Y-%m-%d %H:%M:%S.%N %z'))
   end
 
-  data('Strptime' => '%Y-%m-%d %H:%M:%S',
-       'Time.strptime' => '%Y-%m-%d %T')
-  def test_parse_time_with_timezone_name_around_daylight_saving_time(format)
-    # DST starts at 2023-03-12 02:00:00 in America/New_York.
-    ['UTC', 'UTC-09', 'UTC+08'].each do |process_timezone|
+  data(
+    'America/New_York, start' => ['America/New_York', {
+      '2023-03-12 01:59:59' => '2023-03-12 06:59:59 UTC',
+      '2023-03-12 02:30:00' => '2023-03-12 07:30:00 UTC', # skipped
+      '2023-03-12 03:00:00' => '2023-03-12 07:00:00 UTC',
+      '2023-03-12 06:59:59' => '2023-03-12 10:59:59 UTC',
+    }],
+    'America/New_York, end' => ['America/New_York', {
+      '2023-11-05 00:59:59' => '2023-11-05 04:59:59 UTC',
+      '2023-11-05 01:30:00' => '2023-11-05 06:30:00 UTC', # occurs twice
+      '2023-11-05 02:00:00' => '2023-11-05 07:00:00 UTC',
+      '2023-11-05 05:59:59' => '2023-11-05 10:59:59 UTC',
+    }],
+    'Europe/Berlin, start' => ['Europe/Berlin', {
+      '2023-03-26 01:00:00' => '2023-03-26 00:00:00 UTC',
+      '2023-03-26 01:59:59' => '2023-03-26 00:59:59 UTC',
+      '2023-03-26 02:30:00' => '2023-03-26 01:30:00 UTC', # skipped
+      '2023-03-26 03:00:00' => '2023-03-26 01:00:00 UTC',
+    }],
+    'Europe/Berlin, end' => ['Europe/Berlin', {
+      '2023-10-29 01:00:00' => '2023-10-28 23:00:00 UTC',
+      '2023-10-29 01:59:59' => '2023-10-28 23:59:59 UTC',
+      '2023-10-29 02:30:00' => '2023-10-29 01:30:00 UTC', # occurs twice
+      '2023-10-29 03:00:00' => '2023-10-29 02:00:00 UTC',
+    }],
+  )
+  def test_parse_time_with_timezone_name_around_daylight_saving_time(data)
+    timezone, times = data
+    # The first format uses Strptime. The second one uses Time.strptime.
+    ['%Y-%m-%d %H:%M:%S', '%Y-%m-%d %T'].product(['UTC', 'UTC-09', 'UTC+08']) do |format, process_timezone|
       with_timezone(process_timezone) do
-        parser = Fluent::TimeParser.new(format, nil, 'America/New_York')
-        assert_equal(1678600800, parser.parse('2023-03-12 01:00:00').to_i, process_timezone)
-        assert_equal(1678622400, parser.parse('2023-03-12 08:00:00').to_i, process_timezone)
+        parser = Fluent::TimeParser.new(format, nil, timezone)
+        parsed = times.keys.to_h { |text| [text, Time.at(parser.parse(text).to_i).utc.to_s] }
+        assert_equal(times, parsed, "#{format} #{process_timezone}")
       end
     end
   end

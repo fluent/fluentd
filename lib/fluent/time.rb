@@ -246,7 +246,7 @@ module Fluent
                    when format_with_timezone then
                      nil
                    when timezone then
-                     Fluent::Timezone.utc_offset(timezone)
+                     Fluent::Timezone.local_utc_offset(timezone)
                    when localtime then
                      nil
                    else
