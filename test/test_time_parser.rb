@@ -361,6 +361,14 @@ class TimeParserTest < ::Test::Unit::TestCase
     assert_equal([expected, expected + 1], [time1, time2])
   end
 
+  def test_parse_float_with_an_exponent
+    parser = Fluent::NumericTimeParser.new(:float)
+    assert_equal_event_time(Fluent::EventTime.new(0, 12500), parser.parse(0.0000125))
+    assert_equal_event_time(Fluent::EventTime.new(1700000000, 0), parser.parse('1.7e9'))
+    assert_equal_event_time(Fluent::EventTime.new(123456781, 234567891), parser.call('12345678.1234567891E+1'))
+    assert_equal_event_time(Fluent::EventTime.new(0, 0), parser.parse('1e-10'))
+  end
+
   # A float timestamp's fraction is nanoseconds: at most 9 digits, and always below
   # 1_000_000_000 like every other EventTime producer.
   def test_parse_float_keeps_nine_digits_of_the_fraction

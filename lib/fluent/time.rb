@@ -388,10 +388,19 @@ module Fluent
       end
 
       begin
-        sec_s, nsec_s, _ = value.to_s.split('.', 3) # throw away second-dot and later
-        nsec_s = nsec_s && nsec_s[0, 9] || '0' # nanoseconds: 9 digits at most
-        nsec_s += '0' * (9 - nsec_s.size) if nsec_s.size < 9
-        time = Fluent::EventTime.new(sec_s.to_i, nsec_s.to_i)
+        text = value.to_s
+        # Ruby can print a small Float in scientific notation. Apply the
+        # exponent before truncating the fraction, without rounding through
+        # a Float for string inputs. Three exponent digits cover Float's range.
+        if text.match?(/[eE]/) && /\A[+-]?(?:\d+(?:\.\d+)?|\.\d+)[eE][+-]?\d{1,3}\z/.match?(text)
+          sec, fraction = Rational(text).divmod(1)
+          time = Fluent::EventTime.new(sec, (fraction * 1_000_000_000).to_i)
+        else
+          sec_s, nsec_s, _ = text.split('.', 3) # throw away second-dot and later
+          nsec_s = nsec_s && nsec_s[0, 9] || '0' # nanoseconds: 9 digits at most
+          nsec_s += '0' * (9 - nsec_s.size) if nsec_s.size < 9
+          time = Fluent::EventTime.new(sec_s.to_i, nsec_s.to_i)
+        end
       rescue => e
         raise TimeParseError, "invalid time format: value = #{value}, error_class = #{e.class.name}, error = #{e.message}"
       end
