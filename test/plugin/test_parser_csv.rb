@@ -167,6 +167,22 @@ class CSVParserTest < ::Test::Unit::TestCase
       end
     end
 
+    def test_fast_parser_keeps_input_line_ending
+      d = create_driver('keys' => 'name,count', 'parser_engine' => 'fast')
+      line = +"worker,42\r\n"
+      d.instance.parse(line) do |_time, record|
+        assert_equal({'name' => 'worker', 'count' => '42'}, record)
+      end
+      assert_equal "worker,42\r\n", line
+    end
+
+    def test_fast_parser_accepts_frozen_input
+      d = create_driver('keys' => 'name,count', 'parser_engine' => 'fast')
+      d.instance.parse('worker,42'.freeze) do |_time, record|
+        assert_equal({'name' => 'worker', 'count' => '42'}, record)
+      end
+    end
+
     def test_incompatibility_between_normal_and_fast_parser
       normal = create_driver(
         'keys' => 'key1,key2',
