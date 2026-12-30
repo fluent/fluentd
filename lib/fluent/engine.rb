@@ -223,6 +223,9 @@ module Fluent
     end
 
     def push_log_event(tag, time, record)
+      # Plugin loggers can stay enabled while the engine drains the log event queue.
+      return unless $log.log_event_enabled
+
       @fluent_log_event_router.emit_event([tag, time, record])
     end
 

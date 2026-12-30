@@ -111,7 +111,11 @@ module Fluent
             v1_sorted_keys.each do |k|
               a = v1[k]
               b = v2[k]
-              if a && b && a != b
+              if a.is_a?(Numeric) && b.is_a?(String) # <=> returns nil for a number and a string
+                return -1
+              elsif a.is_a?(String) && b.is_a?(Numeric)
+                return 1
+              elsif a && b && a != b
                 return a <=> b
               elsif a && b || (!a && !b) # same value (including both are nil)
                 next
@@ -122,7 +126,7 @@ module Fluent
               end
             end
 
-            0
+            v1.hash <=> v2.hash # different chunks must not be equal, e.g. 200 and 200.0
           end
         end
 
@@ -932,14 +936,19 @@ module Fluent
                     # As already processed content is kept after rollback, then unstaged chunk should be queued.
                     # After that, re-process current split again.
                     # New chunk should be allocated, to do it, modify @stage and so on.
-                    synchronize do
-                      @stage.delete(modified_metadata)
-                      # Subtract this chunk's already-counted staged bytes here;
-                      # otherwise @stage_size leaks upward over the buffer's lifetime.
-                      @stage_size_metrics.sub(original_bytesize) if chunk.staged?
+                    # Only a staged chunk can be replaced by a new staged one. After an unstaged chunk, the next one
+                    # must be unstaged too. Otherwise #write would overwrite it in @stage, because its key is the
+                    # metadata of this chunk, whose seq is reset to 0.
+                    if chunk.staged?
+                      synchronize do
+                        @stage.delete(modified_metadata)
+                        # Subtract this chunk's already-counted staged bytes here;
+                        # otherwise @stage_size leaks upward over the buffer's lifetime.
+                        @stage_size_metrics.sub(original_bytesize)
+                      end
+                      staged_chunk_used = false
+                      chunk.unstaged!
                     end
-                    staged_chunk_used = false
-                    chunk.unstaged!
                     break
                   end
                 end

@@ -57,7 +57,8 @@ module Fluent
           end
 
           config = path.open do |f|
-            visitor.accept(Psych.parse(f))
+            doc = Psych.parse(f)
+            doc ? visitor.accept(doc) : {}
           end
 
           @on_file_parsed&.call(File.expand_path(path.to_s))
@@ -96,7 +97,7 @@ module Fluent
           end
 
           def _register_domain(name, &block)
-            @domain_types.merge!({ name => [name, block] })
+            @domain_types = @domain_types.merge({ name => [name, block] })
           end
 
           def revive_hash(hash, o)

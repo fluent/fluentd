@@ -89,6 +89,19 @@ class TimeParserTest < ::Test::Unit::TestCase
     assert_equal_event_time(time, event_time("2016-12-02 18:42:31.123456789 +01:00", format: '%Y-%m-%d %H:%M:%S.%N %z'))
   end
 
+  data('Strptime' => '%Y-%m-%d %H:%M:%S',
+       'Time.strptime' => '%Y-%m-%d %T')
+  def test_parse_time_with_timezone_name_around_daylight_saving_time(format)
+    # DST starts at 2023-03-12 02:00:00 in America/New_York.
+    ['UTC', 'UTC-09', 'UTC+08'].each do |process_timezone|
+      with_timezone(process_timezone) do
+        parser = Fluent::TimeParser.new(format, nil, 'America/New_York')
+        assert_equal(1678600800, parser.parse('2023-03-12 01:00:00').to_i, process_timezone)
+        assert_equal(1678622400, parser.parse('2023-03-12 08:00:00').to_i, process_timezone)
+      end
+    end
+  end
+
   sub_test_case 'time format with a UTC offset' do
     data(
       '%z' => ['%z', '+09:00'],

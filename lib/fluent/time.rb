@@ -269,7 +269,7 @@ module Fluent
                  if utc_offset.nil?
                    ->(v){ t = strptime.exec(v); Fluent::EventTime.new(t.to_i, t.nsec) }
                  elsif utc_offset.respond_to?(:call)
-                   ->(v) { t = strptime.exec(v); Fluent::EventTime.new(t.to_i + t.utc_offset - utc_offset.call(t), t.nsec) }
+                   ->(v) { t = strptime.exec(v); sec = t.to_i + t.utc_offset; Fluent::EventTime.new(sec - utc_offset.call(sec), t.nsec) }
                  else
                    ->(v) { t = strptime.exec(v); Fluent::EventTime.new(t.to_i + t.utc_offset - utc_offset, t.nsec) }
                  end
@@ -277,7 +277,7 @@ module Fluent
                  if utc_offset.nil?
                    ->(v){ t = Time.strptime(v, format); Fluent::EventTime.new(t.to_i, t.nsec) }
                  elsif utc_offset.respond_to?(:call)
-                   ->(v){ t = Time.strptime(v, format); Fluent::EventTime.new(t.to_i + t.utc_offset - utc_offset.call(t), t.nsec) }
+                   ->(v){ t = Time.strptime(v, format); sec = t.to_i + t.utc_offset; Fluent::EventTime.new(sec - utc_offset.call(sec), t.nsec) }
                  else
                    ->(v){ t = Time.strptime(v, format); Fluent::EventTime.new(t.to_i + t.utc_offset - utc_offset, t.nsec) }
                  end

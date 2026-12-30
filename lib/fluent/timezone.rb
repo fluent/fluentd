@@ -143,17 +143,17 @@ module Fluent
         when format.is_a?(String)
           return Proc.new {|time|
             time = Integer === time ? Time.at(time) : time.to_time
-            time.localtime(tz.period_for_utc(time).utc_total_offset).strftime(format)
+            time.localtime(tz.period_for_utc(time.getutc).utc_total_offset).strftime(format)
           }
         when format.is_a?(Strftime)
           return Proc.new {|time|
             time = Integer === time ? Time.at(time) : time.to_time
-            format.exec(time.localtime(tz.period_for_utc(time).utc_total_offset))
+            format.exec(time.localtime(tz.period_for_utc(time.getutc).utc_total_offset))
           }
         else
           return Proc.new {|time|
             time = Integer === time ? Time.at(time) : time.to_time
-            time.localtime(tz.period_for_utc(time).utc_total_offset).iso8601
+            time.localtime(tz.period_for_utc(time.getutc).utc_total_offset).iso8601
           }
         end
       end
@@ -170,7 +170,7 @@ module Fluent
       when NAME_PATTERN
         tz = TZInfo::Timezone.get(timezone)
         ->(time) {
-          tz.period_for_utc(Integer === time ? Time.at(time) : time.to_time).utc_total_offset
+          tz.period_for_utc((Integer === time ? Time.at(time) : time.to_time).getutc).utc_total_offset
         }
       end
     end

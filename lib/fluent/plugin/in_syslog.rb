@@ -301,7 +301,7 @@ module Fluent::Plugin
       record[@unmatched_reason_key] = reason if @unmatched_reason_key
       record[@source_address_key] = sock.remote_addr if @source_address_key
       record[@source_hostname_key] = sock.remote_host if @source_hostname_key
-      emit("#{@tag}.unmatched", Fluent::EventTime.now, record)
+      emit("#{@tag}.unmatched", Fluent::EventTime.now, record, data)
     end
 
     def message_handler(data, sock)
@@ -347,7 +347,7 @@ module Fluent::Plugin
         record[@source_hostname_key] = sock.remote_host if @source_hostname_key
 
         tag = "#{@tag}.#{facility}.#{severity}"
-        emit(tag, time, record)
+        emit(tag, time, record, data)
       end
     rescue => e
       if @emit_unmatched_lines
@@ -360,11 +360,14 @@ module Fluent::Plugin
     # A received syslog message is binary (ASCII-8BIT) on every transport, and
     # fluentd's own log events can go to outputs that make JSON, so bytes that
     # are not valid UTF-8 must not stay in a log event field as they are.
+    # An error message can also be text in another encoding, so convert that.
     def loggable_message(msg)
       return msg if msg.ascii_only?
 
-      utf8_msg = msg.dup.force_encoding(Encoding::UTF_8)
+      utf8_msg = msg.encoding == Encoding::BINARY ? msg.dup.force_encoding(Encoding::UTF_8) : msg.encode(Encoding::UTF_8)
       utf8_msg.valid_encoding? ? utf8_msg : msg.dump
+    rescue EncodingError
+      msg.dump
     end
 
     # The parser error message can have the received data in it, and Log#event
@@ -372,15 +375,24 @@ module Fluent::Plugin
     def loggable_error(e)
       return e if e.message.ascii_only?
 
-      utf8_message = e.message.dup.force_encoding(Encoding::UTF_8)
       # Exception#exception raises FrozenError on a frozen exception.
-      e.dup.exception(utf8_message.valid_encoding? ? utf8_message : e.message.dump)
+      e.dup.exception(loggable_message(e.message))
+    rescue StandardError, ScriptError, SecurityError, SystemStackError
+      # Raising here would hide the error, so let the logger handle it as it is.
+      e
     end
 
-    def emit(tag, time, record)
+    # Raising here would hide the emit error, and can close the connection.
+    def loggable_record(record, data)
+      JSON.generate(record)
+    rescue JSON::JSONError, EncodingError
+      loggable_message(data)
+    end
+
+    def emit(tag, time, record, data)
       router.emit(tag, time, record)
     rescue => e
-      log.error "syslog failed to emit", error: e, tag: tag, record: JSON.generate(record)
+      log.on_error { log.error "syslog failed to emit", error: loggable_error(e), tag: tag, record: loggable_record(record, data) }
     end
   end
 end

@@ -202,12 +202,13 @@ module Fluent::Plugin
 
         attr_accessor :shutdown_timeout
 
-        def initialize(watcher, path:, read_lines_limit:, read_bytes_limit_per_second:, read_bytes_limit_state: nil, shared_read_bytes_limit: false, max_line_size: nil, log:, open_on_every_update:, encoding: Encoding::ASCII_8BIT, encoding_to_convert: nil, metrics:, open_file: nil, &receive_lines)
+        def initialize(watcher, path:, read_lines_limit:, read_bytes_limit_per_second:, read_bytes_limit_state: nil, shared_read_bytes_limit: false, max_line_size: nil, log:, open_on_every_update:, encoding: Encoding::ASCII_8BIT, encoding_to_convert: nil, metrics:, open_file: nil, on_group_limit: nil, &receive_lines)
           @watcher = watcher
           @path = path
           @read_lines_limit = read_lines_limit
           @read_bytes_limit_per_second = read_bytes_limit_per_second
           @receive_lines = receive_lines
+          @on_group_limit = on_group_limit
           @open_on_every_update = open_on_every_update
           @open_file = open_file
           @link_refused = false
@@ -377,6 +378,7 @@ module Fluent::Plugin
           byte_limit_reached = limit_bytes_per_second_reached?
           group_limit_reached = group_watcher&.limit_lines_reached?(@path)
           if byte_limit_reached || group_limit_reached
+            @on_group_limit&.call(@watcher) if group_limit_reached
             if byte_limit_reached && !group_limit_reached && @shared_read_bytes_limit &&
                 !(@read_error && path_points_to_another_file?)
               preserve_io
@@ -416,6 +418,8 @@ module Fluent::Plugin
                     @log.debug "Reading Limit exceeded #{@path} #{group_watcher.number_lines_read}" if group_watcher_limit
 
                     if group_watcher_limit || limit_bytes_per_second_reached? || should_shutdown_now?
+                      # A full chunk can leave more lines unread even without another append.
+                      @on_group_limit&.call(@watcher) if group_watcher_limit
                       # Just get out from tailing loop.
                       @metrics.throttled.inc if group_watcher_limit || limit_bytes_per_second_reached?
                       read_more = false
@@ -503,8 +507,11 @@ module Fluent::Plugin
           @link_refused = false
           io.seek(@watcher.pe.read_pos + @fifo.reading_bytesize)
           # On Windows, FileWrapper gives the IO an #ino that matches FileWrapper.stat.
-          @read_inode = io.respond_to?(:ino) ? io.ino : io.stat.ino
-          @read_end = io.pos
+          inode = io.respond_to?(:ino) ? io.ino : io.stat.ino
+          # On a rejected batch the position entry still points before the lines
+          # we read. Reopening to deliver them must not rewind the read offset.
+          @read_end = io.pos if @lines.empty? || inode != @read_inode
+          @read_inode = inode
           @metrics.opened.inc
           io
         rescue RangeError

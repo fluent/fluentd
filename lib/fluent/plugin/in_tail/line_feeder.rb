@@ -26,6 +26,8 @@ module Fluent::Plugin
     # line-processing methods as handlers. This keeps subclass overrides in the
     # call path, and super reaches this built-in implementation.
     class LineFeeder
+      MAX_LOGGED_MESSAGE_LENGTH = 16 * 1024
+
       def initialize(parser:, router_provider:, log:, tag:, tag_prefix:, tag_suffix:, path_key:, emit_unmatched_lines:, multiline_mode:, parse_handler: nil, convert_handler: nil, flush_handler: nil)
         @parser = parser
         @router_provider = router_provider
@@ -167,7 +169,7 @@ module Fluent::Plugin
             end
           }
         rescue => e
-          @log.warn 'invalid line found', file: tail_watcher.path, line: line, error: e.to_s
+          @log.warn('invalid line found') { { file: tail_watcher.path, line: loggable_message(line), error: loggable_message(e.to_s) } }
           @log.debug_backtrace(e.backtrace)
         end
       end
@@ -194,7 +196,7 @@ module Fluent::Plugin
             rescue ArgumentError, Encoding::CompatibilityError => e
               # The line can't be checked, so it is unknown whether it continues the
               # buffered event or starts a new one. Drop it together with the buffered event.
-              @log.warn 'invalid line found, dropping it and the buffered event', file: tail_watcher.path, line: line, error: e.to_s
+              @log.warn('invalid line found, dropping it and the buffered event') { { file: tail_watcher.path, line: loggable_message(line), error: loggable_message(e.to_s) } }
               @log.debug_backtrace(e.backtrace)
               lb = nil
               next
@@ -254,7 +256,7 @@ module Fluent::Plugin
         true
       rescue ArgumentError, Encoding::CompatibilityError => e
         raise if in_block
-        @log.warn 'invalid line found', file: tail_watcher.path, line: text, error: e.to_s
+        @log.warn('invalid line found') { { file: tail_watcher.path, line: loggable_message(text), error: loggable_message(e.to_s) } }
         @log.debug_backtrace(e.backtrace)
         false
       end
@@ -265,6 +267,33 @@ module Fluent::Plugin
         else
           @tag
         end
+      end
+
+      # in_tail reads lines as binary by default, and fluentd's own log events
+      # can go to outputs that make JSON, so bytes that can't be converted to
+      # UTF-8 must not stay in a log event field as they are.
+      def loggable_message(msg)
+        return msg unless String === msg
+
+        # Check a plain copy, because a parser error's message can be a String
+        # subclass whose own methods raise.
+        plain = String.new(msg)
+        return msg if plain.ascii_only?
+
+        if plain.encoding == Encoding::ASCII_8BIT
+          text = plain.b.force_encoding(Encoding::UTF_8)
+          text.valid_encoding? ? text : dump_message(plain)
+        else
+          plain.encode(Encoding::UTF_8).valid_encoding? ? msg : dump_message(plain)
+        end
+      rescue EncodingError
+        dump_message(plain)
+      end
+
+      def dump_message(msg)
+        return msg.dump if msg.bytesize <= MAX_LOGGED_MESSAGE_LENGTH
+
+        "#{msg.byteslice(0, MAX_LOGGED_MESSAGE_LENGTH).dump}..."
       end
     end
   end

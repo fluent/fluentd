@@ -518,6 +518,47 @@ class YamlParserTest < Test::Unit::TestCase
         assert_equal("filter", config.elements[0].name) # included section
       end
 
+      def test_include_multiple_relative_paths
+        write_config "#{TMP_DIR}/relative_includes/sub/a.yaml", <<~EOS
+        - source:
+            $type: sample
+        EOS
+        write_config "#{TMP_DIR}/relative_includes/sub/b.yaml", <<~EOS
+        - match:
+            $tag: "**"
+            $type: stdout
+        EOS
+        write_config "#{TMP_DIR}/relative_includes/main.yaml", <<~EOS
+        config:
+          - !include sub/a.yaml
+          - !include sub/b.yaml
+        EOS
+        config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/relative_includes/main.yaml")
+        assert_equal(["source", "match"], config.elements.map(&:name))
+      end
+
+      def test_include_nested_relative_path_followed_by_main_include
+        write_config "#{TMP_DIR}/nested_includes/sub/a.yaml", <<~EOS
+        !include nested.yaml
+        EOS
+        write_config "#{TMP_DIR}/nested_includes/sub/nested.yaml", <<~EOS
+        - source:
+            $type: sample
+        EOS
+        write_config "#{TMP_DIR}/nested_includes/b.yaml", <<~EOS
+        - match:
+            $tag: "**"
+            $type: stdout
+        EOS
+        write_config "#{TMP_DIR}/nested_includes/main.yaml", <<~EOS
+        config:
+          - !include sub/a.yaml
+          - !include b.yaml
+        EOS
+        config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/nested_includes/main.yaml")
+        assert_equal(["source", "match"], config.elements.map(&:name))
+      end
+
       def test_include_mapping_file_in_config_list
         write_config "#{TMP_DIR}/both.yaml", <<~EOS
         source:
@@ -899,6 +940,38 @@ class YamlParserTest < Test::Unit::TestCase
       logs = target.log.logs.join
       assert_true(logs.include?("config error in:\n<source>\n  @type dummy\n  #{key} xxxxxx\n</source>\n"))
       assert_not_match(/SECRET/, logs)
+    end
+  end
+
+  sub_test_case 'empty config' do
+    def test_empty_file
+      write_config "#{TMP_DIR}/test_empty_file.yaml", ""
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_empty_file.yaml")
+      assert_equal(0, config.elements.size)
+    end
+
+    def test_comment_only_file
+      write_config "#{TMP_DIR}/test_comment_only_file.yaml", <<~EOS
+        # comment only
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_comment_only_file.yaml")
+      assert_equal(0, config.elements.size)
+    end
+
+    def test_include_null_document_as_section
+      write_config "#{TMP_DIR}/disabled.yaml", <<~EOS
+        ---
+        # $type: forward
+      EOS
+      write_config "#{TMP_DIR}/test_include_null_document_as_section.yaml", <<~EOS
+        config:
+          - source: !include disabled.yaml
+          - source:
+              $type: sample
+              tag: t
+      EOS
+      config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/test_include_null_document_as_section.yaml")
+      assert_equal(['sample'], config.elements.map { |e| e['@type'] })
     end
   end
 end
