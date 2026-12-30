@@ -704,6 +704,20 @@ class LogTest < Test::Unit::TestCase
     assert_equal([value], records.map { |record| record['k'] })
   end
 
+  data(
+    'binary string with UTF-8 bytes' => ["caf\xC3\xA9".b, 'café'],
+    'invalid UTF-8' => ["a\xFFb", "a\uFFFDb"],
+  )
+  def test_json_format_writes_message_that_json_rejects((message, expected))
+    log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
+    log.format = :json
+
+    log.warn(message)
+    log.warn_backtrace([message])
+
+    assert_equal([expected, expected], log.out.logs.map { |line| JSON.parse(line)['message'] })
+  end
+
   def test_level_reload
     dl_opts = {}
     dl_opts[:log_level] = ServerEngine::DaemonLogger::TRACE

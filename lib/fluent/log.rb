@@ -223,7 +223,7 @@ module Fluent
           if wid = get_worker_id(type)
             r['worker_id'] = wid
           end
-          JSON.generate(r)
+          JSONGenerator.generate(r)
         }
       end
 
@@ -556,7 +556,7 @@ module Fluent
           Thread.current[:last_repeated_stacktrace] = CachedLog.new(backtrace, time) if @suppress_repeated_stacktrace
         end
 
-        puts JSON.generate(r)
+        puts JSONGenerator.generate(r)
       end
 
       nil
