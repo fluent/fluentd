@@ -147,9 +147,17 @@ class ParserTest < ::Test::Unit::TestCase
       assert_true c.call("true")
       assert_true c.call("True")
       assert_true c.call("YES")
+      assert_true c.call(1)
       assert_true c.call(true)
       assert_false c.call(false)
       assert_false c.call("1.0")
+    end
+
+    test 'an invalid UTF-8 bool is false and keeps the rest of the record' do
+      @i.configure(config_element('parse', '', @hash))
+      time = event_time
+      record = {"n" => 2, "b" => "s\xED".dup.force_encoding(Encoding::UTF_8)}
+      assert_equal [time, {"n" => 2, "b" => false}], @i.convert_values(time, record)
     end
 
     test 'to parse time string by ruby default time parser without any options' do
