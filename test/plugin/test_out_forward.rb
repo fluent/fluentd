@@ -2344,15 +2344,14 @@ EOL
       ])
       node = d.instance.nodes.first
       metadata = Fluent::Plugin::Buffer::Metadata.new(nil, nil, nil)
-      chunk = Fluent::Plugin::Buffer::MemoryChunk.new(metadata)
-      chunk.append(['a'])
+      chunk = Fluent::Plugin::Buffer::MemoryChunk.new(metadata, compress: :gzip)
+      chunk.append(['a'], compress: :gzip)
+      # Extra bytes after the gzip data make the decompression fail, as in #5166.
+      chunk.concat("\0" * 512, 0)
       chunk.commit
-      # The buffer file can go away, or become unreadable, between the flush
-      # being scheduled and the chunk being opened.
-      stub(chunk).open { raise Errno::ENOENT }
 
       sock = RecordingSocket.new
-      assert_raise(Errno::ENOENT) do
+      assert_raise(Zlib::GzipFile::Error) do
         node.send(:send_data_actual, sock, 'z.log', chunk)
       end
 
