@@ -259,6 +259,60 @@ class ExecOutputTest < Test::Unit::TestCase
     d.instance_shutdown if d&.instance
   end
 
+  test 'delayed_commit_timeout is not raised when it is longer or in <secondary>' do
+    d = create_driver(%[
+      command cat >#{TMP_DIR}/out
+      command_timeout 10s
+      <format>
+        keys ["k1"]
+      </format>
+      <secondary>
+        @type exec
+        command cat >#{TMP_DIR}/out_secondary
+        command_timeout 600s
+        <format>
+          keys ["k1"]
+        </format>
+      </secondary>
+    ])
+    d.instance_start
+    assert_equal 300, d.instance.delayed_commit_timeout
+    assert_equal 300, d.instance.secondary.delayed_commit_timeout
+  ensure
+    d.instance_shutdown if d&.instance&.after_started?
+  end
+
+  test 'a subclass which does not use delayed commit can start' do
+    klass = Class.new(Fluent::Plugin::ExecOutput) do
+      def process(tag, es)
+      end
+    end
+    d = Fluent::Test::Driver::Output.new(klass).configure(DEFAULT_CONFIG_ONLY_WITH_KEYS)
+    assert_nothing_raised do
+      d.instance_start
+    end
+  ensure
+    d.instance_shutdown if d&.instance&.after_started?
+  end
+
+  class ExecWithoutCommandTimeout < Fluent::Plugin::ExecOutput
+    config_set_default :command_timeout, nil
+
+    def try_write(chunk)
+      super
+    end
+  end
+
+  test 'a subclass without command_timeout can start' do
+    d = Fluent::Test::Driver::Output.new(ExecWithoutCommandTimeout).configure(DEFAULT_CONFIG_ONLY_WITH_KEYS)
+    assert_nothing_raised do
+      d.instance_start
+    end
+    assert_equal 300, d.instance.delayed_commit_timeout
+  ensure
+    d.instance_shutdown if d&.instance&.after_started?
+  end
+
   test 'a chunk is not passed to a second process while the first one runs' do
     log_path = "#{TMP_DIR}/starts"
     d = create_driver(%[
