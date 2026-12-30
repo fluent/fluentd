@@ -461,15 +461,9 @@ class HTTPOutputTest < Test::Unit::TestCase
 
   sub_test_case 'basic auth' do
     setup do
-      FileUtils.mkdir_p(TMP_DIR)
-      htpd = WEBrick::HTTPAuth::Htpasswd.new(File.join(TMP_DIR, 'dot.htpasswd'))
-      htpd.set_passwd(nil, 'test', 'hey')
-      authenticator = WEBrick::HTTPAuth::BasicAuth.new(:UserDB => htpd, :Realm => 'test', :Logger => DEFAULT_LOGGER)
-      @@auth_handler = Proc.new { |req, res| authenticator.authenticate(req, res) }
-    end
-
-    teardown do
-      FileUtils.rm_rf(TMP_DIR)
+      @@auth_handler = Proc.new { |req, res|
+        WEBrick::HTTPAuth.basic_auth(req, res, 'test') { |user, password| user == 'test' && password == 'hey' }
+      }
     end
 
     def test_basic_auth
