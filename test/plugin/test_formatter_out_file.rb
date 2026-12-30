@@ -134,6 +134,13 @@ class OutFileFormatterTest < ::Test::Unit::TestCase
     assert_equal(%Q({"#{expected}":["#{expected}",{"k":"#{expected}"}],"n":1}#{@default_newline}), formatted)
   end
 
+  def test_format_other_encodings_that_json_rejects
+    d = create_driver('output_tag' => false, 'output_time' => false)
+    record = {'valid' => "\u3042".encode('Shift_JIS'), 'undefined' => "\x81\xAD".dup.force_encoding('Windows-31J')}
+
+    assert_equal(%Q({"valid":"\u3042","undefined":"\uFFFD"}#{@default_newline}), d.instance.format(tag, @time, record))
+  end
+
   def test_format_deep_record_with_invalid_string
     record = 10_000.times.inject({}) { |nested, _| {'k' => nested} }
     d = create_driver

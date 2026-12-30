@@ -69,4 +69,11 @@ class JsonFormatterTest < ::Test::Unit::TestCase
 
     assert_equal(%Q({"message":"#{expected}"}#{@default_newline}), d.instance.format(tag, @time, {'message' => value}))
   end
+
+  def test_format_string_that_json_rejects_without_oj
+    stub(Fluent::OjOptions).available? { false }
+    d = create_driver
+
+    assert_equal(%Q({"message":"a\uFFFDb"}#{@default_newline}), d.instance.format(tag, @time, {'message' => "a\xEDb"}))
+  end
 end

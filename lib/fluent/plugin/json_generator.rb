@@ -35,6 +35,8 @@ module Fluent
 
         case value
         when String
+          return value if value.ascii_only?
+
           value = value.dup.force_encoding(Encoding::UTF_8) if value.encoding == Encoding::BINARY
           value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
         when Hash
