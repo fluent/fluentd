@@ -219,7 +219,6 @@ module Fluent
     YEAR_DIRECTIVES = %w[Y C y G g D F x c v s Q +].freeze
     MONTH_DIRECTIVES = %w[b B h m].freeze
     DAY_DIRECTIVES = %w[d e].freeze
-    EPOCH_DIRECTIVES = %w[s Q].freeze
     # How far ahead of now a time without year can be, for wrong clocks and time zones
     YEARLESS_TIME_TOLERANCE = 7 * 24 * 60 * 60
     # How far ahead a time can be to get the next year. With 7 days, old lines from early January would get it too
@@ -227,20 +226,9 @@ module Fluent
 
     # Returns true if format has a month and a day but no year, like the one of RFC 3164.
     def self.yearless_format?(format)
-      directives = directives_in(format)
+      directives = format.scan(/%[-0^#_:]*\d*[EO]?([a-zA-Z%+])/).flatten
       directives.intersect?(MONTH_DIRECTIVES) && directives.intersect?(DAY_DIRECTIVES) && !directives.intersect?(YEAR_DIRECTIVES)
     end
-
-    # Returns true if format has a year and is not an epoch.
-    def self.year_format?(format)
-      directives = directives_in(format)
-      directives.intersect?(YEAR_DIRECTIVES) && !directives.intersect?(EPOCH_DIRECTIVES)
-    end
-
-    def self.directives_in(format)
-      format.scan(/%[-0^#_:]*\d*[EO]?([a-zA-Z%+])/).flatten
-    end
-    private_class_method :directives_in
 
     def initialize(format = nil, localtime = true, timezone = nil, infer_year: true)
       if format.nil? && (timezone || !localtime)
@@ -265,12 +253,12 @@ module Fluent
                      0 # utc
                    end
 
+      strptime = format && (Strptime.new(format) rescue nil)
+
       # Without an offset, the text is read in the process time zone, whose clock can skip that time.
       # A format without a year still needs it, because the missing parts come from the current time.
-      read_as_utc = utc_offset && self.class.year_format?(format)
-      format = "%z|#{format}" if read_as_utc
-
-      strptime = format && (Strptime.new(format) rescue nil)
+      read_as_utc = strptime && utc_offset && format.match?(/%[Yy]/)
+      strptime = Strptime.new("%z|#{format}") if read_as_utc
 
       @parse = case
                when format_with_timezone && strptime then ->(v){ Fluent::EventTime.from_time(strptime.exec(v)) }
@@ -288,9 +276,9 @@ module Fluent
                  if utc_offset.nil?
                    ->(v){ t = Time.strptime(v, format); Fluent::EventTime.new(t.to_i, t.nsec) }
                  elsif utc_offset.respond_to?(:call)
-                   ->(v){ t = Time.strptime(v, format); sec = t.to_i + t.utc_offset; Fluent::EventTime.new(sec - utc_offset.call(sec), t.nsec) }
+                   ->(v){ t = strptime_as_utc(v, format); sec = t.to_i + t.utc_offset; Fluent::EventTime.new(sec - utc_offset.call(sec), t.nsec) }
                  else
-                   ->(v){ t = Time.strptime(v, format); Fluent::EventTime.new(t.to_i + t.utc_offset - utc_offset, t.nsec) }
+                   ->(v){ t = strptime_as_utc(v, format); Fluent::EventTime.new(t.to_i + t.utc_offset - utc_offset, t.nsec) }
                  end
                else ->(v){ Fluent::EventTime.parse(v) }
                end
@@ -304,6 +292,15 @@ module Fluent
         @parse = with_inferred_year(@parse, TimeParser.new("%Y #{format}", localtime, timezone))
       end
     end
+
+    # Time.strptime reads a text without an offset in the process time zone, whose clock can skip that time.
+    def strptime_as_utc(text, format)
+      date = Date._strptime(text, format)
+      return Time.strptime(text, format) unless date && date[:year] && date[:mon] && date[:mday] && !date[:seconds]
+
+      Time.utc(date[:year], date[:mon], date[:mday], date[:hour], date[:min], date[:sec], (date[:sec_fraction] || 0) * 1_000_000)
+    end
+    private :strptime_as_utc
 
     # Takes the latest year that does not put the time in the future. The current year,
     # which parse uses, is wrong for a time in December that is parsed in January.

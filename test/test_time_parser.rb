@@ -118,6 +118,12 @@ class TimeParserTest < ::Test::Unit::TestCase
     end
   end
 
+  def test_parse_non_ascii_time_with_timezone
+    # Strptime does not support %T, so Time.strptime is used.
+    parser = Fluent::TimeParser.new('%Y年%m月%d日 %T', nil, '+09:00')
+    assert_equal('2023-07-01 03:00:00 UTC', Time.at(parser.parse('2023年07月01日 12:00:00').to_i).utc.to_s)
+  end
+
   def test_parse_epoch_with_timezone
     with_timezone('UTC-09') do
       assert_equal(1678555800, Fluent::TimeParser.new('%s', nil, '+09:00').parse('1678555800').to_i)
