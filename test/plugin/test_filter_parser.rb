@@ -1,4 +1,5 @@
 require_relative '../helper'
+require 'csv'
 require 'timecop'
 require 'fluent/test/driver/filter'
 require 'fluent/plugin/filter_parser'
@@ -684,6 +685,160 @@ class ParserFilterTest < Test::Unit::TestCase
       EOC
 
       run_and_assert(driver, **data.except(:additional_config))
+    end
+
+    data(
+      "with default" => {
+        key_name: "message",
+        additional_config: "",
+        records: [{"message" => "INFO started\nbroken line", "host" => "localhost"}],
+        expected_records: [{"level" => "INFO", "text" => "started"}],
+        expected_error_records: [{"message" => "INFO started\nbroken line", "host" => "localhost"}],
+      },
+      "with reserve_data" => {
+        key_name: "message",
+        additional_config: "reserve_data",
+        records: [{"message" => "INFO started\nbroken line", "host" => "localhost"}],
+        expected_records: [{"host" => "localhost", "level" => "INFO", "text" => "started"}, {"host" => "localhost"}],
+        expected_error_records: [{"message" => "INFO started\nbroken line", "host" => "localhost"}],
+      },
+      "with nested key_name and reserve_data" => {
+        key_name: "$.log.body.message",
+        additional_config: "reserve_data",
+        records: [{"log" => {"body" => {"message" => "INFO started\nbroken line"}}, "host" => "localhost"}],
+        expected_records: [{"log" => {"body" => {}}, "host" => "localhost", "level" => "INFO", "text" => "started"}, {"log" => {"body" => {}}, "host" => "localhost"}],
+        expected_error_records: [{"log" => {"body" => {"message" => "INFO started\nbroken line"}}, "host" => "localhost"}],
+      },
+      "with array index and reserve_data" => {
+        key_name: "$.list[0]",
+        additional_config: "reserve_data",
+        records: [{"list" => ["INFO started\nbroken line", "other"], "host" => "localhost"}],
+        expected_records: [{"list" => ["other"], "host" => "localhost", "level" => "INFO", "text" => "started"}, {"list" => ["other"], "host" => "localhost"}],
+        expected_error_records: [{"list" => ["INFO started\nbroken line", "other"], "host" => "localhost"}],
+      },
+    )
+    def test_multiline_pattern_not_matched_after_match(data)
+      driver = create_driver(<<~EOC)
+        key_name #{data[:key_name]}
+        remove_key_name_field true
+        #{data[:additional_config]}
+        <parse>
+          @type multiline
+          format1 /^(?<level>[A-Z]+) (?<text>[^\\n]*)/
+        </parse>
+      EOC
+
+      run_and_assert(
+        driver,
+        **data.except(:key_name, :additional_config),
+        expected_errors: [ParserError.new("pattern not matched with data 'INFO started\nbroken line'")],
+      )
+    end
+
+    def test_error_label_removes_parent_of_nested_key_name
+      driver = create_driver(<<~EOC)
+        key_name $.a.b.c.message
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type json
+        </parse>
+      EOC
+      stub(driver.instance.router).emit_error_event do |_tag, _time, record, _error|
+        record["a"].delete("b")
+      end
+
+      driver.run do
+        driver.feed(@tag, event_time, {"a" => {"b" => {"c" => {"message" => '[1, {"x": 1}]'}}}, "host" => "localhost"})
+      end
+
+      assert_equal([{"a" => {}, "host" => "localhost"}, {"a" => {}, "host" => "localhost", "x" => 1}], driver.filtered_records)
+    end
+
+    def test_error_label_replaces_parent_of_nested_key_name_with_struct
+      driver = create_driver(<<~EOC)
+        key_name $.a.b.c.message
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type json
+        </parse>
+      EOC
+      replacement = Struct.new(:other).new(1)
+      stub(driver.instance.router).emit_error_event do |_tag, _time, record, _error|
+        record["a"]["b"] = replacement
+      end
+
+      driver.run do
+        driver.feed(@tag, event_time, {"a" => {"b" => {"c" => {"message" => '[1, {"x": 1}]'}}}})
+      end
+
+      assert_equal([{"a" => {"b" => replacement}}, {"a" => {"b" => replacement}, "x" => 1}], driver.filtered_records)
+    end
+
+    data("Struct" => Struct.new(:body).new({"message" => '{"x": 1}', "id" => 1}),
+         "CSV::Row" => CSV::Row.new(["body"], [{"message" => '{"x": 1}', "id" => 1}]))
+    def test_remove_nested_key_name_below_parent_other_than_hash(parent)
+      driver = create_driver(<<~EOC)
+        key_name $.log.body.message
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type json
+        </parse>
+      EOC
+
+      driver.run do
+        driver.feed(@tag, event_time, {"log" => parent})
+      end
+
+      record = driver.filtered_records.first
+      assert_equal({"id" => 1}, record["log"]["body"])
+      assert_equal(1, record["x"])
+      assert_equal('{"x": 1}', parent["body"]["message"])
+    end
+
+    def test_multiline_remove_only_parsed_array_element
+      driver = create_driver(<<~EOC)
+        key_name $.list[0]
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type multiline
+          format1 /^(?<text>[^\\n]*)/
+        </parse>
+      EOC
+
+      run_and_assert(
+        driver,
+        records: [{"list" => ["first\nsecond", "keep1", "keep2"]}],
+        expected_records: [{"list" => ["keep1", "keep2"], "text" => "first"}, {"list" => ["keep1", "keep2"], "text" => "second"}],
+        expected_error_records: [],
+        expected_errors: [],
+      )
+    end
+
+    data(
+      "with invalid time in the second part" => {
+        records: [{"message" => "2010-05-04 started\ninvalid stopped", "host" => "localhost"}],
+        expected_records: [{"host" => "localhost", "text" => "started"}],
+        expected_error_records: [{"message" => "2010-05-04 started\ninvalid stopped", "host" => "localhost"}],
+        expected_errors: [ParserError.new("invalid time format: value = invalid, error_class = ArgumentError, error = string doesn't match")],
+      },
+    )
+    def test_multiline_parser_error_after_match(data)
+      driver = create_driver(<<~EOC)
+        key_name message
+        remove_key_name_field true
+        reserve_data
+        <parse>
+          @type multiline
+          format1 /^(?<time>[^ ]+) (?<text>[^\\n]*)/
+          time_format %Y-%m-%d
+        </parse>
+      EOC
+
+      run_and_assert(driver, **data)
     end
 
     data(
