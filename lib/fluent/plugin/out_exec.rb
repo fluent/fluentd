@@ -55,6 +55,20 @@ module Fluent::Plugin
       true
     end
 
+    # A chunk is taken back after @delayed_commit_timeout while the command is
+    # still running, and then started again. Keep the chunk for the whole
+    # command_timeout plus a margin so that cannot happen.
+    def start
+      super
+      return unless @delayed_commit && @delayed_commit_timeout && !@as_secondary && @command_timeout&.finite?
+
+      if @command_timeout >= @delayed_commit_timeout
+        new_timeout = @command_timeout + 30
+        log.info "delayed_commit_timeout is raised to command_timeout + 30s", command_timeout: @command_timeout, delayed_commit_timeout: @delayed_commit_timeout, new_delayed_commit_timeout: new_timeout
+        @delayed_commit_timeout = new_timeout
+      end
+    end
+
     NEWLINE = "\n"
 
     def format(tag, time, record)
