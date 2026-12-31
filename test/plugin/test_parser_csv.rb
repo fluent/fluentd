@@ -234,15 +234,17 @@ class CSVParserTest < ::Test::Unit::TestCase
   end
 
   sub_test_case 'fast parser on long lines' do
-    def parse_fast(line)
-      d = create_driver('keys' => 'method,path,status,size', 'parser_engine' => 'fast')
+    def parse_fast(line, keys: 'method,path,status,size')
+      d = create_driver('keys' => keys, 'parser_engine' => 'fast')
       Timeout.timeout(5) do
         d.instance.parse(line) { |_time, record| return record }
       end
     end
 
     def test_many_quotes_without_a_closing_piece
-      assert_nothing_raised { parse_fast('"",' + %("a"b") + (',' + %("a"b")) * 3999) }
+      line = '""' + ',"a"b"' * 4_000
+      keys = Array.new(4_001) { |i| "key#{i}" }
+      assert_equal(keys.size, parse_fast(line, keys: keys).size)
     end
 
     def test_many_escaped_quotes_in_one_valid_value
