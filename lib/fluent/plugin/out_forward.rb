@@ -377,9 +377,7 @@ module Fluent::Plugin
 
     def write(chunk)
       return if chunk.empty?
-      tag = chunk.metadata.tag
-
-      service_discovery_select_service { |node| node.send_data(tag, chunk) }
+      send_chunk(chunk)
     end
 
     def try_write(chunk)
@@ -388,10 +386,54 @@ module Fluent::Plugin
         commit_write(chunk.unique_id)
         return
       end
-      tag = chunk.metadata.tag
       write_id = dequeued_write_id(chunk.unique_id)
-      service_discovery_select_service { |node| node.send_data(tag, chunk, write_id: write_id) }
+      send_chunk(chunk, write_id: write_id)
       last_ack if @require_ack_response && @suspend_flush
+    end
+
+    private def send_chunk(chunk, write_id: nil)
+      failed_nodes = {}
+      tried_standbys = {}
+      tag = chunk.metadata.tag
+      send_to_node = lambda do |node|
+        failed_nodes.delete(node)
+        tried_standbys[node] = true if node.standby?
+        generation = node.write_generation
+        node.send_data(tag, chunk, write_id: write_id)
+      rescue WriteDisconnected => error
+        # Only a write disconnect on a fresh connection counts toward detaching the node;
+        # resets on reused keepalive sockets alone must not disable it.
+        failed_nodes[node] = [error, generation] unless error.reused_connection
+        raise
+      end
+
+      result = begin
+        service_discovery_select_service(&send_to_node)
+      rescue *UNRECOVERABLE_ERRORS
+        raise
+      rescue => error
+        raise if failed_nodes.empty? || @heartbeat_type == :none
+
+        begin
+          @load_balancer.select_standby(failed_nodes, tried_standbys, &send_to_node)
+        rescue NoNodesAvailable
+          raise error
+        end
+      end
+
+      # Keep every route available for the next buffer retry until another node accepts the chunk.
+      # In ACK mode, premature detachment before the standby returns its ACK is intentionally
+      # isolated here pending maintainer confirmation of the desired ACK-mode semantics (#5681).
+      detach_failed_nodes(failed_nodes) unless failed_nodes.empty? || @require_ack_response || @heartbeat_type == :none
+      result
+    end
+
+    private def detach_failed_nodes(failures)
+      availability_changed = false
+      failures.each do |node, (error, generation)|
+        availability_changed = node.detach_after_send_failure(error, generation) || availability_changed
+      end
+      @load_balancer.refresh_availability if availability_changed
     end
 
     def create_transfer_socket(host, port, hostname, &block)
@@ -592,6 +634,8 @@ module Fluent::Plugin
         @weight = server.weight
         @standby = server.standby
         @failure = failure
+        @health_mutex = Mutex.new
+        @write_generation = 0
         @available = true
 
         # @hostname is used for certificate verification & TLS SNI
@@ -635,7 +679,24 @@ module Fluent::Plugin
       end
 
       def disable!
-        @available = false
+        @health_mutex.synchronize { @available = false }
+      end
+
+      def write_generation
+        @health_mutex.synchronize { @write_generation }
+      end
+
+      def detach_after_send_failure(error, generation)
+        @health_mutex.synchronize do
+          return false unless @available && @write_generation == generation
+
+          @log.warn "detached forwarding server", name: @name, host: @host, port: @port, error: error
+          # Recovery requires new heartbeats following a failed data write.
+          @failure.clear
+          @resolved_host = nil
+          @available = false
+          true
+        end
       end
 
       def standby?
@@ -736,6 +797,9 @@ module Fluent::Plugin
             offset += written
           end
         end
+      rescue Errno::ECONNRESET, Errno::EPIPE, Errno::ECONNABORTED, Errno::ENOTCONN, OpenSSL::SSL::SSLError => error
+        error.extend(WriteDisconnected)
+        raise
       end
 
       def raise_send_timeout(sock)
@@ -759,10 +823,17 @@ module Fluent::Plugin
         ack = @ack_handler && @ack_handler.create_ack(chunk.unique_id, self, write_id: write_id)
         connect(nil, ack: ack) do |sock, ri|
           ensure_established_connection(sock, ri)
-          send_data_actual(sock, tag, chunk)
+          begin
+            send_data_actual(sock, tag, chunk)
+          rescue WriteDisconnected => error
+            # Preserve the original exception class while marking disconnects on reused
+            # keepalive sockets so they alone never disable the node.
+            error.reused_connection = true if ri.reused
+            raise
+          end
+          heartbeat(false)
         end
 
-        heartbeat(false)
         nil
       end
 
@@ -834,44 +905,44 @@ module Fluent::Plugin
       private :resolve_dns!
 
       def tick
-        now = Time.now.to_f
-        unless available?
-          if @failure.hard_timeout?(now)
-            @failure.clear
+        @health_mutex.synchronize do
+          now = Time.now.to_f
+          unless @available
+            if @failure.hard_timeout?(now)
+              @failure.clear
+              @resolved_host = nil
+            end
+            return nil
           end
-          return nil
-        end
 
-        if @failure.hard_timeout?(now)
-          @log.warn "detached forwarding server", name: @name, host: @host, port: @port, hard_timeout: true
-          disable!
+          if @failure.hard_timeout?(now)
+            @log.warn "detached forwarding server", name: @name, host: @host, port: @port, hard_timeout: true
+          elsif @sender.phi_failure_detector
+            phi = @failure.phi(now)
+            return false unless phi > @sender.phi_threshold
+
+            @log.warn "detached forwarding server", name: @name, host: @host, port: @port, phi: phi, phi_threshold: @sender.phi_threshold
+          else
+            return false
+          end
+
+          @available = false
           @resolved_host = nil  # expire cached host
           @failure.clear
-          return true
+          true
         end
-
-        if @sender.phi_failure_detector
-          phi = @failure.phi(now)
-          if phi > @sender.phi_threshold
-            @log.warn "detached forwarding server", name: @name, host: @host, port: @port, phi: phi, phi_threshold: @sender.phi_threshold
-            disable!
-            @resolved_host = nil  # expire cached host
-            @failure.clear
-            return true
-          end
-        end
-        false
       end
 
       def heartbeat(detect=true)
-        now = Time.now.to_f
-        @failure.add(now)
-        if detect && !available? && @failure.sample_size > @sender.recover_sample_size
-          @available = true
-          @log.warn "recovered forwarding server", name: @name, host: @host, port: @port
-          true
-        else
-          nil
+        @health_mutex.synchronize do
+          @failure.add(Time.now.to_f)
+          # Successful data writes advance the generation used by flushes to track disconnects.
+          @write_generation += 1 unless detect
+          if detect && !@available && @failure.sample_size > @sender.recover_sample_size
+            @available = true
+            @log.warn "recovered forwarding server", name: @name, host: @host, port: @port
+            true
+          end
         end
       end
 
@@ -896,6 +967,9 @@ module Fluent::Plugin
     class NoneHeartbeatNode < Node
       def available?
         true
+      end
+
+      def detach_after_send_failure(_error, _generation)
       end
 
       def tick

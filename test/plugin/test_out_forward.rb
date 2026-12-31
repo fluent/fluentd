@@ -2078,6 +2078,72 @@ EOL
     end
   end
 
+  class FakeSocket < StringIO
+    def initialize(on_write: nil)
+      super(+'')
+      @on_write = on_write
+    end
+
+    def write_nonblock(data, exception: false)
+      return @on_write.call(data) if @on_write
+
+      write(data)
+    end
+
+    def shutdown(_how); end
+  end
+
+  def data_chunk(tag = 'test')
+    chunk = Fluent::Plugin::Buffer::MemoryChunk.new(Fluent::Plugin::Buffer::Metadata.new(nil, tag, nil))
+    chunk.concat([Fluent::EventTime.now, { 'message' => 'test' }].to_msgpack, 1)
+    chunk.commit
+    chunk
+  end
+
+  def reset_socket
+    FakeSocket.new(on_write: ->(_data) { raise Errno::ECONNRESET })
+  end
+
+  def timeout_socket
+    FakeSocket.new(on_write: ->(_data) { raise Fluent::Plugin::ForwardOutput::SendTimeoutError, 'stalled' })
+  end
+
+  def ok_socket
+    FakeSocket.new
+  end
+
+  def stub_node_socket(node, host: TARGET_HOST, &factory)
+    stub(@instance).socket_create_tcp(host, node.port, linger_timeout: anything, send_timeout: anything,
+                                     recv_timeout: anything, connect_timeout: anything,
+                                     send_keepalive_packet: anything, &factory)
+  end
+
+  def forwarded_tags(sockets)
+    tags = []
+    (sockets.is_a?(Array) ? sockets : [sockets]).each do |socket|
+      MessagePack::Unpacker.new.feed_each(socket.string) { |message| tags << message.first }
+    end
+    tags
+  end
+
+  def create_custom_driver(servers_conf, conf: '')
+    @d = create_driver(%[
+      heartbeat_type transport
+      recover_wait 3s
+      #{conf}
+      #{servers_conf}
+    ])
+    @instance = @d.instance
+    @instance.nodes.each { |n| stub(n).send_heartbeat { false } }
+    @instance
+  end
+
+  def force_route_order(nodes)
+    lb = @instance.instance_variable_get(:@load_balancer)
+    lb.instance_variable_set(:@weight_array, nodes)
+    lb.instance_variable_set(:@rr, 0)
+  end
+
   sub_test_case 'a node disabled outside the heartbeat' do
     def create_standby_driver(primary_host: TARGET_HOST, conf: '')
       @d = create_driver(%[
@@ -2150,6 +2216,596 @@ EOL
       run_heartbeat_timer
 
       assert_equal @standby, selected_node
+    end
+
+    data(
+      'default (without keepalive or ACKs)' => '',
+      'with keepalive and without ACKs' => 'keepalive true',
+    )
+    test 'a primary that resets writes is replaced by the standby and clears failure history' do |conf|
+      create_standby_driver(conf: "#{conf}\nrecover_wait 3s")
+      # Warm the failure detector past recover_sample_size so a single heartbeat would
+      # otherwise immediately re-enable the primary if @failure were not cleared.
+      (@instance.recover_sample_size + 2).times { @primary.heartbeat(false) }
+      assert_operator @primary.failure.sample_size, :>, @instance.recover_sample_size
+
+      standby_sock = ok_socket
+      stub_node_socket(@primary) { reset_socket }
+      stub_node_socket(@standby) { standby_sock }
+
+      @instance.write(data_chunk('first'))
+
+      assert_false @primary.available?
+      assert_equal 0, @primary.failure.sample_size
+      assert_equal ['first'], forwarded_tags(standby_sock)
+      assert_true @d.logs.any? { |line| line.include?('detached forwarding server') && line.include?('primary') }
+
+      # A single successful heartbeat must not immediately flip the primary back on.
+      @primary.heartbeat(true)
+      assert_false @primary.available?
+      assert_equal @standby, selected_node
+    end
+
+    test 'a recovering primary does not prevent the failed flush from reaching standby with recover_wait 0' do
+      create_standby_driver(conf: 'recover_wait 0')
+      standby_sock = ok_socket
+      stub_node_socket(@primary) { reset_socket }
+      stub_node_socket(@standby) { standby_sock }
+
+      @instance.write(data_chunk('recovering'))
+
+      assert_false @primary.available?
+      assert_equal ['recovering'], forwarded_tags(standby_sock)
+    end
+
+    data(
+      'without ACKs' => '',
+      'with ACKs' => 'require_ack_response true',
+    )
+    test 'multiple resets on reused keepalive connections alone do not disable server A (A, A, B)' do |ack_conf|
+      servers = %[
+        <server>
+          name a
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name b
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+      ]
+      create_custom_driver(servers, conf: "keepalive true\n#{ack_conf}")
+      node_a = @instance.nodes.find { |n| n.name == 'a' }
+      node_b = @instance.nodes.find { |n| n.name == 'b' }
+      cache = @instance.instance_variable_get(:@connection_manager).instance_variable_get(:@socket_cache)
+
+      # Populate two pooled keepalive sockets for A (check out both before checkin).
+      pooled_a = Array.new(2) { reset_socket }
+      key_a = [TARGET_HOST, node_a.port, 'a']
+      pooled_a.each { |sock| cache.checkout_or(key_a) { sock } }
+      pooled_a.each { |sock| cache.checkin(sock) }
+
+      b_sock = ok_socket
+      fresh_a_opened = false
+      stub_node_socket(node_a) { fresh_a_opened = true; reset_socket }
+      stub_node_socket(node_b) { b_sock }
+
+      force_route_order([node_a, node_a, node_b])
+      if ack_conf.empty?
+        @instance.write(data_chunk('via_b'))
+      else
+        @instance.try_write(data_chunk('via_b'))
+      end
+
+      assert_false fresh_a_opened
+      assert_equal 0, cache.instance_variable_get(:@available_sockets)[key_a].size
+      assert_true node_a.available?
+      assert_equal ['via_b'], forwarded_tags(b_sock)
+    end
+
+    test 'a reused keepalive reset followed by a fresh connection reset disables server A when B succeeds' do
+      servers = %[
+        <server>
+          name a
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name b
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+      ]
+      create_custom_driver(servers, conf: 'keepalive true')
+      node_a = @instance.nodes.find { |n| n.name == 'a' }
+      node_b = @instance.nodes.find { |n| n.name == 'b' }
+      cache = @instance.instance_variable_get(:@connection_manager).instance_variable_get(:@socket_cache)
+
+      reused_a = reset_socket
+      key_a = [TARGET_HOST, node_a.port, 'a']
+      cache.checkout_or(key_a) { reused_a }
+      cache.checkin(reused_a)
+
+      b_sock = ok_socket
+      fresh_a_opened = false
+      stub_node_socket(node_a) { fresh_a_opened = true; reset_socket }
+      stub_node_socket(node_b) { b_sock }
+
+      force_route_order([node_a, node_a, node_b])
+      @instance.write(data_chunk('via_b'))
+
+      assert_true fresh_a_opened
+      assert_equal 0, cache.instance_variable_get(:@available_sockets)[key_a].size
+      assert_false node_a.available?
+      assert_equal 0, node_a.failure.sample_size
+      assert_equal ['via_b'], forwarded_tags(b_sock)
+    end
+
+    data(
+      'without keepalive' => '',
+      'with keepalive' => 'keepalive true',
+    )
+    test 'same-flush reconnect succeeds without disabling primary or using standby' do |conf|
+      create_standby_driver(conf: "#{conf}\nrecover_wait 3s")
+      standby_sock = ok_socket
+      recovery_sock = ok_socket
+      attempts = 0
+      stub_node_socket(@primary) do
+        attempts += 1
+        attempts == 1 ? reset_socket : recovery_sock
+      end
+      stub_node_socket(@standby) { standby_sock }
+
+      @instance.write(data_chunk('reconnected'))
+
+      assert_equal 2, attempts
+      assert_true @primary.available?
+      assert_equal [], forwarded_tags(standby_sock)
+      assert_equal ['reconnected'], forwarded_tags(recovery_sock)
+      assert_false @d.logs.any? { |line| line.include?('detached forwarding server') }
+    end
+
+    test 'two regular servers that both reset in one flush stay available for the next retry' do
+      servers = %[
+        <server>
+          name a
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name b
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+      ]
+      create_custom_driver(servers)
+      node_a = @instance.nodes.find { |n| n.name == 'a' }
+      node_b = @instance.nodes.find { |n| n.name == 'b' }
+      [node_a, node_b].each do |node|
+        (@instance.recover_sample_size + 2).times { node.heartbeat(false) }
+      end
+      samples_a = node_a.failure.sample_size
+      samples_b = node_b.failure.sample_size
+
+      phase = :reset
+      sock_a = ok_socket
+      sock_b = ok_socket
+      stub_node_socket(node_a) { phase == :reset ? reset_socket : sock_a }
+      stub_node_socket(node_b) { phase == :reset ? reset_socket : sock_b }
+
+      assert_raise(Errno::ECONNRESET) do
+        @instance.write(data_chunk('retry_both'))
+      end
+
+      assert_true node_a.available?
+      assert_true node_b.available?
+      assert_equal samples_a, node_a.failure.sample_size
+      assert_equal samples_b, node_b.failure.sample_size
+
+      phase = :recover
+      @instance.write(data_chunk('retry_both'))
+
+      assert_equal ['retry_both'], forwarded_tags([sock_a, sock_b])
+      assert_true node_a.available?
+      assert_true node_b.available?
+    end
+
+    test 'single server stays available and preserves failure history after write disconnect' do
+      servers = %[
+        <server>
+          name only
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+      ]
+      create_custom_driver(servers)
+      only = @instance.nodes.first
+      only.heartbeat(false)
+      samples_before = only.failure.sample_size
+
+      attempts = 0
+      recovery_sock = ok_socket
+      stub_node_socket(only) do
+        attempts += 1
+        attempts <= 6 ? reset_socket : recovery_sock
+      end
+
+      assert_raise(Errno::ECONNRESET) do
+        @instance.write(data_chunk('retry_me'))
+      end
+      assert_true only.available?
+      assert_equal samples_before, only.failure.sample_size
+
+      # Next retry reaches the recovered server immediately.
+      @instance.write(data_chunk('retry_me'))
+      assert_equal ['retry_me'], forwarded_tags(recovery_sock)
+    end
+
+    test 'primary with unavailable standby stays available when write disconnects' do
+      create_standby_driver(conf: 'recover_wait 3s')
+      @standby.disable!
+      run_heartbeat_timer
+
+      stub_node_socket(@primary) { reset_socket }
+      assert_raise(Errno::ECONNRESET) do
+        @instance.write(data_chunk('no_alt'))
+      end
+
+      assert_true @primary.available?
+    end
+
+    test 'local chunk read error after a write disconnect propagates as unrecoverable without disabling primary' do
+      create_standby_driver(conf: 'recover_wait 3s')
+      standby_sock = ok_socket
+      stub_node_socket(@standby) { standby_sock }
+
+      attempts = 0
+      stub_node_socket(@primary) { ok_socket }
+      stub(@primary).send_data_actual do |_sock, _tag, _chunk|
+        attempts += 1
+        if attempts == 1
+          err = Errno::ECONNRESET.new
+          err.extend(Fluent::Plugin::ForwardOutput::WriteDisconnected)
+          raise err
+        end
+        raise ArgumentError, 'bad local chunk'
+      end
+
+      assert_raise(ArgumentError) do
+        @instance.write(data_chunk('local_err'))
+      end
+
+      assert_true @primary.available?
+      assert_equal [], forwarded_tags(standby_sock)
+    end
+
+    data(
+      'P, P, O' => [:p, :p, :o],
+      'O, P, P' => [:o, :p, :p],
+    )
+    test 'failover to standby is independent of round-robin order' do |order|
+      servers = %[
+        <server>
+          name p
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name o
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name s
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          standby true
+        </server>
+      ]
+      create_custom_driver(servers)
+      nodes = {
+        p: @instance.nodes.find { |n| n.name == 'p' },
+        o: @instance.nodes.find { |n| n.name == 'o' },
+        s: @instance.nodes.find { |n| n.name == 's' },
+      }
+      standby_sock = ok_socket
+
+      stub_node_socket(nodes[:p]) { reset_socket }
+      stub_node_socket(nodes[:o]) { raise Errno::ECONNREFUSED }
+      stub_node_socket(nodes[:s]) { standby_sock }
+
+      force_route_order(order.map { |k| nodes[k] })
+      @instance.write(data_chunk('via_standby'))
+
+      assert_false nodes[:p].available?
+      assert_true nodes[:o].available?
+      assert_equal ['via_standby'], forwarded_tags(standby_sock)
+    end
+
+    test 'unrecoverable error on first regular node stops immediately without failover (O, P)' do
+      servers = %[
+        <server>
+          name o
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name p
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name s
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          standby true
+        </server>
+      ]
+      create_custom_driver(servers)
+      node_o = @instance.nodes.find { |n| n.name == 'o' }
+      node_p = @instance.nodes.find { |n| n.name == 'p' }
+      node_s = @instance.nodes.find { |n| n.name == 's' }
+      standby_sock = ok_socket
+      p_called = false
+
+      stub_node_socket(node_o) { ok_socket }
+      stub(node_o).send_data_actual { raise ArgumentError, 'bad local chunk' }
+      stub_node_socket(node_p) { p_called = true; reset_socket }
+      stub_node_socket(node_s) { standby_sock }
+
+      force_route_order([node_o, node_p])
+      assert_raise(ArgumentError) do
+        @instance.write(data_chunk('local_err'))
+      end
+
+      assert_false p_called
+      assert_true node_p.available?
+      assert_equal [], forwarded_tags(standby_sock)
+    end
+
+    test 'local chunk IO error (Errno::ENOENT) after a write disconnect does not disable primary' do
+      create_standby_driver(conf: 'recover_wait 3s')
+      standby_sock = ok_socket
+      stub_node_socket(@standby) { standby_sock }
+
+      attempts = 0
+      stub_node_socket(@primary) { ok_socket }
+      stub(@primary).send_data_actual do |_sock, _tag, _chunk|
+        attempts += 1
+        if attempts == 1
+          err = Errno::ECONNRESET.new
+          err.extend(Fluent::Plugin::ForwardOutput::WriteDisconnected)
+          raise err
+        end
+        raise Errno::ENOENT, 'chunk file missing'
+      end
+
+      assert_raise(Errno::ENOENT) do
+        @instance.write(data_chunk('missing_chunk'))
+      end
+
+      assert_true @primary.available?
+      assert_equal [], forwarded_tags(standby_sock)
+    end
+
+    test 'ack_check skips rollback and logs no unexpected error for failed send EOF' do
+      create_standby_driver(conf: "require_ack_response true\nkeepalive false\nrecover_wait 3s")
+      fake_ack_handler = Object.new
+      fake_ack_handler.instance_variable_set(:@yielded, false)
+      primary = @primary
+      sock = ok_socket
+      fake_ack_handler.define_singleton_method(:collect_response) do |_interval, &block|
+        next if @yielded
+        @yielded = true
+        block.call('chunk-id', primary, sock, Fluent::Plugin::ForwardOutput::AckHandler::Result::FAILED, true, 99)
+      end
+      @instance.instance_variable_set(:@ack_handler, fake_ack_handler)
+      mock(@instance).rollback_write(anything, update_retry: anything, write_id: anything).never
+
+      @instance.__send__(:ack_check, 1)
+
+      assert_false @d.logs.any? { |line| line.include?('unexpected error while receiving ack') }
+    end
+
+    data('DNS changes before detach' => false,
+         'DNS changes after first failed heartbeat' => true)
+    test 'detached primary clears DNS cache and recovers on new address' do |fail_heartbeat_first|
+      create_standby_driver(primary_host: 'primary.example.test', conf: "ignore_network_errors_at_startup true\nrecover_wait 1s\nhard_timeout 1s")
+      @primary.instance_variable_set(:@available, true)
+      stub(@primary).resolve_dns! { '127.0.0.1' }
+      assert_equal '127.0.0.1', @primary.resolved_host
+
+      standby_sock = ok_socket
+      stub_node_socket(@primary, host: '127.0.0.1') { reset_socket }
+      stub_node_socket(@standby) { standby_sock }
+
+      @instance.write(data_chunk('failover'))
+      assert_false @primary.available?
+      assert_nil @primary.instance_variable_get(:@resolved_host)
+      assert_equal ['failover'], forwarded_tags(standby_sock)
+
+      if fail_heartbeat_first
+        # Simulate heartbeat re-caching the old IP and then stalling past hard_timeout.
+        @primary.instance_variable_set(:@resolved_host, '127.0.0.1')
+        @primary.failure.clear
+        @primary.tick
+        assert_nil @primary.instance_variable_get(:@resolved_host)
+      end
+
+      stub(@primary).resolve_dns! { '127.0.0.2' }
+      assert_equal '127.0.0.2', @primary.resolved_host
+
+      recovered_sock = ok_socket
+      stub_node_socket(@primary, host: '127.0.0.2') { recovered_sock }
+      stub(@primary).send_heartbeat { @primary.heartbeat(true) }
+      (@instance.recover_sample_size + 1).times { run_heartbeat_timer }
+
+      assert_true @primary.available?
+      @instance.write(data_chunk('after_recovery'))
+      assert_equal ['after_recovery'], forwarded_tags(recovered_sock)
+    end
+
+    test 'heartbeat_type none never detaches or fails over to standby on write disconnect' do
+      @d = create_driver(%[
+        heartbeat_type none
+        <server>
+          name primary
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name standby
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          standby true
+        </server>
+      ])
+      @instance = @d.instance
+      @primary = @instance.nodes.find { |n| n.name == 'primary' }
+      @standby = @instance.nodes.find { |n| n.name == 'standby' }
+      standby_sock = ok_socket
+      stub_node_socket(@primary) { reset_socket }
+      stub_node_socket(@standby) { standby_sock }
+
+      assert_raise(Errno::ECONNRESET) do
+        @instance.write(data_chunk('none_hb'))
+      end
+
+      assert_true @primary.available?
+      assert_equal [], forwarded_tags(standby_sock)
+    end
+
+    test 'stale write generation prevents detaching a primary after a concurrent successful write' do
+      create_standby_driver(conf: 'recover_wait 3s')
+      old_generation = @primary.write_generation
+      @primary.heartbeat(false)
+
+      changed = @primary.detach_after_send_failure(Errno::ECONNRESET.new, old_generation)
+
+      assert_false changed
+      assert_true @primary.available?
+    end
+
+    test 'in ACK mode, standby write without ACK does not prematurely detach primary' do
+      create_standby_driver(conf: "require_ack_response true\nkeepalive true\nrecover_wait 3s")
+      standby_sock = ok_socket
+      stub_node_socket(@primary) { reset_socket }
+      stub_node_socket(@standby) { standby_sock }
+
+      @instance.try_write(data_chunk('ack_isolated'))
+
+      assert_equal ['ack_isolated'], forwarded_tags(standby_sock)
+      # Detachment in ACK mode is intentionally deferred until ACK-mode semantics are confirmed.
+      assert_true @primary.available?
+    end
+
+    test 'in ACK mode with keepalive, retry reaches recovered primary when standby closes without ACK' do
+      primary_port = unused_port(protocol: :tcp)
+      standby_port = unused_port(protocol: :tcp)
+      primary_phase = :reset
+      primary_received = []
+      standby_received = []
+      servers = []
+      mutex = Mutex.new
+
+      primary_server = TCPServer.new(TARGET_HOST, primary_port)
+      servers << [primary_server, Thread.new do
+        loop do
+          sock = primary_server.accept
+          Thread.new(sock) do |conn|
+            unpacker = MessagePack::Unpacker.new
+            while (data = conn.readpartial(65536) rescue nil)
+              unpacker.feed_each(data) do |tag, _entries, option|
+                mutex.synchronize { primary_received << tag }
+                conn.write({ 'ack' => option['chunk'] }.to_msgpack)
+              end
+            end
+            conn.close rescue nil
+          end
+        end
+      rescue IOError, Errno::EBADF
+      end]
+
+      standby_server = TCPServer.new(TARGET_HOST, standby_port)
+      servers << [standby_server, Thread.new do
+        loop do
+          sock = standby_server.accept
+          Thread.new(sock) do |conn|
+            unpacker = MessagePack::Unpacker.new
+            while (data = conn.readpartial(65536) rescue nil)
+              unpacker.feed_each(data) do |tag, _entries, _option|
+                mutex.synchronize do
+                  standby_received << tag
+                  # Primary recovers after standby accepts the chunk without returning an ACK.
+                  primary_phase = :accept
+                end
+                conn.close
+                break
+              end
+            end
+          rescue IOError, Errno::ECONNRESET
+            conn.close rescue nil
+          end
+        end
+      rescue IOError, Errno::EBADF
+      end]
+
+      begin
+        @d = create_driver(%[
+          heartbeat_type transport
+          require_ack_response true
+          keepalive true
+          ack_response_timeout 2
+          <server>
+            name primary
+            host #{TARGET_HOST}
+            port #{primary_port}
+          </server>
+          <server>
+            name standby
+            host #{TARGET_HOST}
+            port #{standby_port}
+            standby true
+          </server>
+          <buffer tag>
+            @type memory
+            flush_mode immediate
+            flush_thread_interval 0.05
+            flush_thread_burst_interval 0.05
+            flush_at_shutdown false
+            retry_type periodic
+            retry_randomize false
+            retry_wait 0.25
+            retry_max_times 2
+          </buffer>
+        ])
+        # Intercept primary sockets during the initial reset phase while letting real TCP handle
+        # the standby connection and the recovered primary retry.
+        orig_tcp = @d.instance.method(:socket_create_tcp)
+        @d.instance.define_singleton_method(:socket_create_tcp) do |host, port, **opts, &block|
+          if port == primary_port && mutex.synchronize { primary_phase == :reset }
+            sock = FakeSocket.new(on_write: ->(_data) { raise Errno::ECONNRESET })
+            block ? block.call(sock) : sock
+          else
+            orig_tcp.call(host, port, **opts, &block)
+          end
+        end
+
+        @d.run(default_tag: 'ack_retry', timeout: 15, wait_flush_completion: false, shutdown: false, flush: false, force_flush_retry: true) do
+          @d.feed(event_time, { 'k' => 'v' })
+          waiting(10) { sleep 0.05 until mutex.synchronize { primary_received.include?('ack_retry') } }
+        end
+
+        assert_equal ['ack_retry'], mutex.synchronize { standby_received }, -> { @d.logs.join }
+        assert_equal ['ack_retry'], mutex.synchronize { primary_received }, -> { @d.logs.join }
+        assert_false @d.logs.any? { |line| line.include?('Hit limit for retries') }, -> { @d.logs.join }
+      ensure
+        servers.each do |server, thread|
+          server.close rescue nil
+          thread.join(1)
+        end
+      end
     end
   end
 
@@ -2314,6 +2970,226 @@ EOL
 
       assert_nil d.instance.retry
       assert_equal ['fresh', 'slow'], primary_received.sort
+    end
+  end
+
+  sub_test_case 'SendTimeoutError behavior' do
+
+    data(
+      'default' => ['', false, false],
+      'keepalive without ACKs' => ['keepalive true', true, false],
+      'keepalive with ACKs' => ["keepalive true\nrequire_ack_response true", true, true],
+      'ACKs without keepalive' => ['require_ack_response true', false, true],
+    )
+    test 'single server SendTimeoutError preserves failure history and allows retry after recovery' do |args|
+      conf, keepalive, require_ack = args
+      servers = %[
+        <server>
+          name only
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+      ]
+      instance = create_custom_driver(servers, conf: conf)
+      only = instance.nodes.first
+      (instance.recover_sample_size + 2).times { only.heartbeat(false) }
+      samples_before = only.failure.sample_size
+
+      recovery_sock = ok_socket
+      phase = :timeout
+      stub_node_socket(only) { phase == :timeout ? timeout_socket : recovery_sock }
+
+      assert_raise(Fluent::Plugin::ForwardOutput::SendTimeoutError) do
+        if require_ack
+          instance.try_write(data_chunk('retry_once'))
+        else
+          instance.write(data_chunk('retry_once'))
+        end
+      end
+
+      assert_equal samples_before, only.failure.sample_size
+      if require_ack
+        assert_empty instance.ack_handler.instance_variable_get(:@ack_waitings)
+      end
+
+      if !keepalive && require_ack
+        # ConnectionManager#connect disables the node immediately on SendTimeoutError without clearing @failure.
+        assert_false only.available?
+        # Because @failure was preserved, a single heartbeat recovers the node immediately without waiting recover_wait.
+        stub(only).send_heartbeat { only.heartbeat(true) }
+        instance.__send__(:on_heartbeat_timer)
+        assert_true only.available?
+      else
+        assert_true only.available?
+      end
+
+      phase = :ok
+      if keepalive
+        cache = instance.instance_variable_get(:@connection_manager).instance_variable_get(:@socket_cache)
+        key = [TARGET_HOST, only.port, only.name]
+        assert_equal 0, Array(cache.instance_variable_get(:@available_sockets)[key]).size
+      end
+
+      if require_ack
+        instance.try_write(data_chunk('retry_once'))
+      else
+        instance.write(data_chunk('retry_once'))
+      end
+      assert_equal ['retry_once'], forwarded_tags(recovery_sock)
+    end
+
+    data(
+      'without ACKs' => ['', true],
+      'with ACKs' => ['require_ack_response true', false],
+    )
+    test 'regular server timeout fails over to another regular server in the same flush' do |args|
+      conf, expected_a_available = args
+      servers = %[
+        <server>
+          name a
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name b
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+      ]
+      instance = create_custom_driver(servers, conf: conf)
+      node_a = instance.nodes.find { |n| n.name == 'a' }
+      node_b = instance.nodes.find { |n| n.name == 'b' }
+      b_sock = ok_socket
+      stub_node_socket(node_a) { timeout_socket }
+      stub_node_socket(node_b) { b_sock }
+
+      force_route_order([node_a, node_b])
+
+      if conf.empty?
+        instance.write(data_chunk('via_b'))
+      else
+        instance.try_write(data_chunk('via_b'))
+      end
+
+      assert_equal expected_a_available, node_a.available?
+      assert_true node_b.available?
+      assert_equal ['via_b'], forwarded_tags(b_sock)
+    end
+
+    data(
+      'default' => ['', true],
+      'keepalive without ACKs' => ['keepalive true', true],
+      'keepalive with ACKs' => ["keepalive true\nrequire_ack_response true", true],
+      'ACKs without keepalive' => ['require_ack_response true', false],
+    )
+    test 'primary SendTimeoutError does not trigger same-flush standby fallback and only disables on non-keepalive ACK mode' do |args|
+      conf, expected_primary_available = args
+      servers = %[
+        <server>
+          name primary
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name standby
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          standby true
+        </server>
+      ]
+      instance = create_custom_driver(servers, conf: conf)
+      primary = instance.nodes.find { |n| n.name == 'primary' }
+      standby = instance.nodes.find { |n| n.name == 'standby' }
+      standby_sock = ok_socket
+      stub_node_socket(primary) { timeout_socket }
+      stub_node_socket(standby) { standby_sock }
+
+      assert_raise(Fluent::Plugin::ForwardOutput::SendTimeoutError) do
+        if conf.include?('require_ack_response true')
+          instance.try_write(data_chunk('standby_check'))
+        else
+          instance.write(data_chunk('standby_check'))
+        end
+      end
+
+      assert_equal expected_primary_available, primary.available?
+      assert_equal [], forwarded_tags(standby_sock)
+
+      # On the next heartbeat timer, only the disabled non-keepalive ACK case promotes the standby.
+      instance.__send__(:on_heartbeat_timer)
+      _, next_node = instance.__send__(:service_discovery_select_service) { |n| n }
+      assert_equal(expected_primary_available ? primary : standby, next_node)
+    end
+
+    test 'SendTimeoutError followed by local ArgumentError propagates without disabling primary or using standby' do
+      servers = %[
+        <server>
+          name primary
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name standby
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          standby true
+        </server>
+      ]
+      instance = create_custom_driver(servers)
+      primary = instance.nodes.find { |n| n.name == 'primary' }
+      standby = instance.nodes.find { |n| n.name == 'standby' }
+      standby_sock = ok_socket
+      attempts = 0
+      stub_node_socket(primary) { ok_socket }
+      stub(primary).send_data_actual do |_sock, _tag, _chunk|
+        attempts += 1
+        if attempts == 1
+          raise Fluent::Plugin::ForwardOutput::SendTimeoutError, 'stalled'
+        end
+        raise ArgumentError, 'bad local chunk'
+      end
+      stub_node_socket(standby) { standby_sock }
+
+      assert_raise(ArgumentError) do
+        instance.write(data_chunk('local_err'))
+      end
+
+      assert_true primary.available?
+      assert_equal [], forwarded_tags(standby_sock)
+    end
+
+    test 'in non-keepalive ACK mode, SendTimeoutError on node A disables A before a local ArgumentError on node B' do
+      servers = %[
+        <server>
+          name a
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+        <server>
+          name b
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+      ]
+      instance = create_custom_driver(servers, conf: 'require_ack_response true')
+      node_a = instance.nodes.find { |n| n.name == 'a' }
+      node_b = instance.nodes.find { |n| n.name == 'b' }
+      stub_node_socket(node_a) { timeout_socket }
+      stub_node_socket(node_b) { ok_socket }
+      stub(node_b).send_data_actual { raise ArgumentError, 'bad local chunk' }
+
+      force_route_order([node_a, node_b])
+
+      assert_raise(ArgumentError) do
+        instance.try_write(data_chunk('local_err_b'))
+      end
+
+      assert_false node_a.available?
+      assert_true node_b.available?
+      waitings = instance.ack_handler.instance_variable_get(:@ack_waitings)
+      # Node A (SendTimeoutError) is never enqueued for ACK; node B (ArgumentError) is enqueued with send_failed: true.
+      assert_equal [node_b], waitings.map(&:node)
+      assert_true waitings.first.send_failed
     end
   end
 end

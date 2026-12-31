@@ -131,4 +131,99 @@ class LoadBalancerTest < Test::Unit::TestCase
       assert_true lb.availability_changed?([n1, n2])
     end
   end
+
+  sub_test_case 'select_standby' do
+    test 'covers promoted standbys even when concurrent selection advances the cursor' do
+      lb = Fluent::Plugin::ForwardOutput::LoadBalancer.new($log)
+      primary = flexmock('primary', :'standby?' => false, :'available?' => true, weight: 2)
+      s1 = flexmock('standby1', :'standby?' => true, :'available?' => true, weight: 1)
+      s2 = flexmock('standby2', :'standby?' => true, :'available?' => true, weight: 1)
+      lb.rebuild_weight_array([primary, s1, s2])
+
+      visited = []
+      first_candidate = nil
+      result, node = lb.select_standby({primary => true}, {}) do |candidate|
+        visited << candidate
+        first_candidate ||= candidate
+        if candidate == first_candidate
+          lb.select_healthy_node { :advance } if visited.size == 1
+          raise Errno::ECONNRESET
+        end
+        :ok
+      end
+
+      assert_equal :ok, result
+      assert_true visited.include?(s1)
+      assert_true visited.include?(s2)
+      assert_not_equal visited.first, node
+    end
+
+    test 'fills lost weight with standbys in configuration order' do
+      lb = Fluent::Plugin::ForwardOutput::LoadBalancer.new($log)
+      primary = flexmock('primary', :'standby?' => false, :'available?' => true, weight: 2)
+      s1 = flexmock('standby1', :'standby?' => true, :'available?' => true, weight: 1)
+      s2 = flexmock('standby2', :'standby?' => true, :'available?' => true, weight: 1)
+      s3 = flexmock('standby3', :'standby?' => true, :'available?' => true, weight: 1)
+      lb.rebuild_weight_array([primary, s1, s2, s3])
+
+      visited = []
+      assert_raise(Errno::ECONNRESET) do
+        lb.select_standby({primary => true}, {}) do |candidate|
+          visited << candidate
+          raise Errno::ECONNRESET
+        end
+      end
+
+      first_s3 = visited.index(s3)
+      assert_not_nil first_s3
+      assert_equal [s1, s2].map(&:object_id).sort, visited[0...first_s3].uniq.map(&:object_id).sort
+      assert_equal [s3], visited[first_s3..].uniq
+    end
+
+    test 'raises NoNodesAvailable when no standby is available' do
+      lb = Fluent::Plugin::ForwardOutput::LoadBalancer.new($log)
+      primary = flexmock('primary', :'standby?' => false, :'available?' => true, weight: 1)
+      standby = flexmock('standby', :'standby?' => true, :'available?' => false, weight: 1)
+      lb.rebuild_weight_array([primary, standby])
+
+      assert_raise(Fluent::Plugin::ForwardOutput::NoNodesAvailable) do
+        lb.select_standby({primary => true}, {}) { :ok }
+      end
+    end
+
+    test 'propagates unrecoverable errors from a standby immediately' do
+      lb = Fluent::Plugin::ForwardOutput::LoadBalancer.new($log)
+      primary = flexmock('primary', :'standby?' => false, :'available?' => true, weight: 2)
+      s1 = flexmock('standby1', :'standby?' => true, :'available?' => true, weight: 1)
+      s2 = flexmock('standby2', :'standby?' => true, :'available?' => true, weight: 1)
+      lb.rebuild_weight_array([primary, s1, s2])
+
+      visited = []
+      assert_raise(ArgumentError) do
+        lb.select_standby({primary => true}, {}) do |candidate|
+          visited << candidate
+          raise ArgumentError, 'local error'
+        end
+      end
+
+      assert_equal 1, visited.size
+    end
+
+    test 'select_healthy_node propagates unrecoverable errors immediately' do
+      lb = Fluent::Plugin::ForwardOutput::LoadBalancer.new($log)
+      n1 = flexmock('n1', :'standby?' => false, :'available?' => true, weight: 1)
+      n2 = flexmock('n2', :'standby?' => false, :'available?' => true, weight: 1)
+      lb.rebuild_weight_array([n1, n2])
+
+      visited = []
+      assert_raise(ArgumentError) do
+        lb.select_healthy_node do |candidate|
+          visited << candidate
+          raise ArgumentError, 'local error'
+        end
+      end
+
+      assert_equal 1, visited.size
+    end
+  end
 end

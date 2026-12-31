@@ -20,7 +20,7 @@ require 'fluent/plugin/out_forward/error'
 module Fluent::Plugin
   class ForwardOutput < Output
     class ConnectionManager
-      RequestInfo = Struct.new(:state, :shared_key_nonce, :auth)
+      RequestInfo = Struct.new(:state, :shared_key_nonce, :auth, :reused)
 
       # @param log [Logger]
       # @param secure [Boolean]
@@ -45,7 +45,7 @@ module Fluent::Plugin
 
         @log.debug('connect new socket')
         socket = @connection_factory.call(host, port, hostname)
-        request_info = RequestInfo.new(@secure ? :helo : :established)
+        request_info = RequestInfo.new(@secure ? :helo : :established, nil, nil, false)
 
         unless block_given?
           return [socket, request_info]
@@ -120,10 +120,10 @@ module Fluent::Plugin
       end
 
       def connect_keepalive(host:, port:, hostname:, ack: nil)
-        request_info = RequestInfo.new(:established)
+        request_info = RequestInfo.new(:established, nil, nil, true)
         socket = @socket_cache.checkout_or([host, port, hostname]) do
           s = @connection_factory.call(host, port, hostname)
-          request_info = RequestInfo.new(@secure ? :helo : :established) # overwrite if new connection
+          request_info = RequestInfo.new(@secure ? :helo : :established, nil, nil, false) # overwrite if new connection
           s
         end
 
