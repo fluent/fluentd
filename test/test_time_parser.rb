@@ -154,9 +154,11 @@ class TimeParserTest < ::Test::Unit::TestCase
     end
   end
 
-  data('Strptime' => '%Y-%m-%d %H:%M:%S',
-       'Time.strptime' => '%Y-%m-%d %T')
-  def test_parse_time_that_process_timezone_skips(format)
+  data('Strptime' => ['%Y-%m-%d %H:%M:%S', ''],
+       'Time.strptime' => ['%Y-%m-%d %T', ''],
+       '%:z with a zone name' => ['%Y-%m-%d %T%:z', 'XYZ'])
+  def test_parse_time_that_process_timezone_skips(data)
+    format, zone = data
     # The clock goes from 02:00 to 03:00 on 2023-03-12 in America/New_York.
     with_timezone('America/New_York') do
       {
@@ -165,7 +167,7 @@ class TimeParserTest < ::Test::Unit::TestCase
         [nil, 'Asia/Tokyo'] => '2023-03-11 17:30:00 UTC',
       }.each do |(localtime, timezone), expected|
         parser = Fluent::TimeParser.new(format, localtime, timezone)
-        assert_equal(expected, Time.at(parser.parse('2023-03-12 02:30:00').to_i).utc.to_s, timezone)
+        assert_equal(expected, Time.at(parser.parse("2023-03-12 02:30:00#{zone}").to_i).utc.to_s, timezone)
       end
     end
   end

@@ -344,7 +344,7 @@ module Fluent
       ->(v){
         next parse.call(v) if NUMERIC_OFFSET.match?(Date._strptime(v, format)&.fetch(:zone, nil))
 
-        t = Time.strptime(v, format)
+        t = strptime_as_utc(v, format)
         sec = t.to_i + t.utc_offset
         offset = zone_offset.respond_to?(:call) ? zone_offset.call(sec) : zone_offset
         Fluent::EventTime.new(sec - offset, t.nsec)
