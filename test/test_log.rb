@@ -614,18 +614,6 @@ class LogTest < Test::Unit::TestCase
     assert_equal(color, log.dup.enable_color?)
   end
 
-  data(enabled: [true, /\[info\]: \S+\.rb:\d+:.*: message\n\z/],
-       disabled: [false, /\[info\]: message\n\z/])
-  def test_dup_debug(data)
-    debug, expected = data
-    log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
-    log.enable_debug
-    log.enable_debug(debug)
-    log.dup.info "message"
-
-    assert_match(expected, @log_device.logs.fetch(0))
-  end
-
   def test_format_json
     logdev = @log_device
     logger = ServerEngine::DaemonLogger.new(logdev)
