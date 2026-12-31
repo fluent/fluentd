@@ -327,7 +327,7 @@ module Fluent
       type = log_type(args)
       return if skipped_type?(type)
       args << block.call if block
-      time, msg = event(:trace, args)
+      time, msg = event(:trace, args, type: type)
       return if time.nil?
       puts [@color_trace, @formatter.call(type, time, LEVEL_TRACE, msg), @color_reset].join
     rescue
@@ -349,7 +349,7 @@ module Fluent
       type = log_type(args)
       return if skipped_type?(type)
       args << block.call if block
-      time, msg = event(:debug, args)
+      time, msg = event(:debug, args, type: type)
       return if time.nil?
       puts [@color_debug, @formatter.call(type, time, LEVEL_DEBUG, msg), @color_reset].join
     rescue
@@ -370,7 +370,7 @@ module Fluent
       type = log_type(args)
       return if skipped_type?(type)
       args << block.call if block
-      time, msg = event(:info, args)
+      time, msg = event(:info, args, type: type)
       return if time.nil?
       puts [@color_info, @formatter.call(type, time, LEVEL_INFO, msg), @color_reset].join
     rescue
@@ -391,7 +391,7 @@ module Fluent
       type = log_type(args)
       return if skipped_type?(type)
       args << block.call if block
-      time, msg = event(:warn, args)
+      time, msg = event(:warn, args, type: type)
       return if time.nil?
       puts [@color_warn, @formatter.call(type, time, LEVEL_WARN, msg), @color_reset].join
     rescue
@@ -412,7 +412,7 @@ module Fluent
       type = log_type(args)
       return if skipped_type?(type)
       args << block.call if block
-      time, msg = event(:error, args)
+      time, msg = event(:error, args, type: type)
       return if time.nil?
       puts [@color_error, @formatter.call(type, time, LEVEL_ERROR, msg), @color_reset].join
     rescue
@@ -433,7 +433,7 @@ module Fluent
       type = log_type(args)
       return if skipped_type?(type)
       args << block.call if block
-      time, msg = event(:fatal, args)
+      time, msg = event(:fatal, args, type: type)
       return if time.nil?
       puts [@color_fatal, @formatter.call(type, time, LEVEL_FATAL, msg), @color_reset].join
     rescue
@@ -571,7 +571,7 @@ module Fluent
       end
     end
 
-    def event(level, args)
+    def event(level, args, type: :default)
       time = Time.now
       message = @optional_header ? @optional_header.dup : ''
       map = @optional_attrs ? @optional_attrs.dup : {}
@@ -610,6 +610,9 @@ module Fluent
         record.keys.each {|key|
           record[key] = record[key].inspect unless record[key].respond_to?(:to_msgpack)
         }
+        if (wid = get_worker_id(type)) && !record.key?('worker_id') && !record.key?(:worker_id)
+          record['worker_id'] = wid
+        end
         record['message'] = message.dup
         @engine.push_log_event("#{LOG_EVENT_TAG_PREFIX}.#{level}", Fluent::EventTime.from_time(time), record)
       end
