@@ -718,6 +718,19 @@ class LogTest < Test::Unit::TestCase
     assert_equal([expected, expected], log.out.logs.map { |line| JSON.parse(line)['message'] })
   end
 
+  def test_disable_events_forgets_only_finished_threads
+    log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
+    running = Thread.new { sleep }
+    log.disable_events(running)
+    log.disable_events(Thread.new {}.join)
+    log.disable_events(Thread.current)
+
+    assert_equal([running, Thread.current], log.instance_variable_get(:@threads_exclude_events))
+  ensure
+    running.kill
+    running.join
+  end
+
   def test_level_reload
     dl_opts = {}
     dl_opts[:log_level] = ServerEngine::DaemonLogger::TRACE

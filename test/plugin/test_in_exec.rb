@@ -452,5 +452,31 @@ EOC
       assert_equal [logged_line], log_events.map { |record| record["line"] }
       assert_nothing_raised { JSON.generate(log_events.first) }
     end
+
+    data(
+      "plain" => ['zzz', "zzz\n"],
+      "invalid UTF-8" => ['\xFF', '"\xFF\n"'],
+      "valid UTF-8" => ['\u3042', "\u3042\n"],
+    )
+    test 'logs a warning for a line that does not match the pattern' do |(line, logged_line)|
+      d = create_driver %[
+        command ruby -e '$stdout.binmode; puts "a 1", "#{line}", "c 3"'
+        tag test
+        <parse>
+          @type regexp
+          expression /^(?<name>[a-z]) (?<value>[0-9])$/
+        </parse>
+      ]
+      log_events = []
+      stub($log).log_event_enabled { true }
+      stub(Fluent::Engine).push_log_event { |tag, _time, record| log_events << record if tag == "fluent.warn" && record.key?("line") }
+      d.run(expect_records: 2, timeout: 10)
+
+      assert_equal [{"name" => "a", "value" => "1"}, {"name" => "c", "value" => "3"}],
+                   d.events.map { |_tag, _time, record| record }
+      assert_equal 1, d.logs.count { |log| log.include?("pattern not matched") }
+      assert_equal [logged_line], log_events.map { |record| record["line"] }
+      assert_nothing_raised { JSON.generate(log_events.first) }
+    end
   end
 end

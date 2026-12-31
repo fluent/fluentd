@@ -172,6 +172,9 @@ module Fluent::Plugin
 
       @suppress_error_log_interval ||= 0
       @next_log_time = Time.now.to_i
+      @next_unmatched_log_time = 0
+      # A secondary gets chunks that the primary formatted, so #format does not see their tags.
+      @receives_warn_events = as_secondary
     end
 
     def multi_workers_ready?
@@ -262,6 +265,8 @@ module Fluent::Plugin
     NEWLINE = "\n"
 
     def format(tag, time, record)
+      # The warning for an unmatched line is also a fluent.warn event, so it would come back here.
+      @receives_warn_events = true if tag == "fluent.warn"
       tag = tag_remove_prefix(tag)
       record = inject_values_to_record(tag, time, record)
       if @formatter.formatter_type == :text_per_line
@@ -296,7 +301,13 @@ module Fluent::Plugin
       when @parser.parser_type == :text_per_line
         io.each_line do |line|
           begin
-            @parser.parse(line.chomp, &method(:on_record))
+            @parser.parse(line.chomp) do |time, record|
+              if record
+                on_record(time, record)
+              elsif !@receives_warn_events
+                log_unmatched_line(line)
+              end
+            end
           rescue Fluent::Plugin::Parser::ParserError => e
             log.warn "invalid line found", line: loggable_message(line), error: loggable_error(e)
           end
@@ -304,6 +315,13 @@ module Fluent::Plugin
       else
         @parser.parse(io.read, &method(:on_record))
       end
+    end
+
+    def log_unmatched_line(line)
+      return unless @suppress_error_log_interval == 0 || Time.now.to_i > @next_unmatched_log_time
+
+      log.on_warn { log.warn "pattern not matched", line: loggable_message(line) }
+      @next_unmatched_log_time = Time.now.to_i + @suppress_error_log_interval
     end
 
     def on_record(time, record)
