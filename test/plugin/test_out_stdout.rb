@@ -37,23 +37,54 @@ class StdoutOutputTest < Test::Unit::TestCase
       end
     end
 
-    test 'configure with time_format' do
+    data('supported by Strftime' => '%Y-%m-%dT%H:%M:%S.%L%z',
+         'date and time shortcuts' => '%F %T',
+         'nanoseconds with width' => '%Y-%m-%d %H:%M:%S.%3N',
+         'milliseconds with width' => '%3L')
+    test 'configure with time_format' do |format|
       d = create_driver(CONFIG + <<-CONF)
         <format>
           @type stdout
-          time_format %Y-%m-%dT%H:%M:%S.%L%z
+          time_format #{format}
         </format>
       CONF
 
-      time = event_time
+      time = Fluent::EventTime.new(1_600_000_000, 123_456_789)
       out = capture_log do
         d.run(default_tag: 'test') do
           d.feed(time, {'test' => 'test'})
         end
       end
 
-      t = Time.at(time).localtime.strftime("%Y-%m-%dT%H:%M:%S.%L%z")
+      t = Time.at(time).localtime.strftime(format)
       assert_equal "#{t} test: {\"test\":\"test\"}\n", out
+    end
+
+    test 'raise an error for an invalid time_format' do
+      assert_raise(ArgumentError) do
+        create_driver(CONFIG + <<-CONF)
+          <format>
+            @type stdout
+            time_format %Y-%
+          </format>
+        CONF
+      end
+    end
+
+    test 'format Time objects in local time' do
+      d = create_driver(CONFIG + <<-CONF)
+        <format>
+          @type stdout
+          time_format %Y-%m-%d %H:%M:%S %z
+        </format>
+      CONF
+
+      with_timezone('UTC-9') do
+        first = d.instance.formatter.format('test', Time.at(1_600_000_000).utc, {'test' => 'test'})
+        second = d.instance.formatter.format('test', Time.at(1_600_000_001).utc, {'test' => 'test'})
+        assert_equal "2020-09-13 21:26:40 +0900 test: {\"test\":\"test\"}\n", first
+        assert_equal "2020-09-13 21:26:41 +0900 test: {\"test\":\"test\"}\n", second
+      end
     end
 
     test 'emit with default configuration' do
