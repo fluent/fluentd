@@ -121,10 +121,11 @@ class TimeParserTest < ::Test::Unit::TestCase
   def test_parse_time_with_timezone_name_around_daylight_saving_time(data)
     timezone, times = data
     # The first format uses Strptime. The second one uses Time.strptime.
-    ['%Y-%m-%d %H:%M:%S', '%Y-%m-%d %T'].product(['UTC', 'UTC-09', 'UTC+08']) do |format, process_timezone|
+    # %:z does not use a zone name in the value.
+    [['%Y-%m-%d %H:%M:%S', ''], ['%Y-%m-%d %T', ''], ['%Y-%m-%d %T%:z', 'XYZ']].product(['UTC', 'UTC-09', 'UTC+08']) do |(format, zone), process_timezone|
       with_timezone(process_timezone) do
         parser = Fluent::TimeParser.new(format, nil, timezone)
-        parsed = times.keys.to_h { |text| [text, Time.at(parser.parse(text).to_i).utc.to_s] }
+        parsed = times.keys.to_h { |text| [text, Time.at(parser.parse(text + zone).to_i).utc.to_s] }
         assert_equal(times, parsed, "#{format} #{process_timezone}")
       end
     end

@@ -321,7 +321,7 @@ module Fluent
     # Uses the offset of the value only when it is numeric, such as +09:00, or Z.
     # Time.strptime reads an unknown time zone, such as JST, as the host's time zone without an error.
     def with_numeric_offset(parse, format, timezone)
-      zone_offset = Fluent::Timezone.utc_offset(timezone)
+      zone_offset = Fluent::Timezone.local_utc_offset(timezone)
       ->(v){
         next parse.call(v) if NUMERIC_OFFSET.match?(Date._strptime(v, format)&.fetch(:zone, nil))
 
