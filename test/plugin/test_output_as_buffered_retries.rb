@@ -196,6 +196,13 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
 
       assert{ @i.write_count > 1 }
       assert{ @i.num_errors > 1 }
+
+      @i.register(:write) { |_chunk| }
+      Timecop.freeze(@i.next_flush_time)
+      @i.flush_thread_wakeup
+      waiting(4) { Thread.pass until @i.retry.nil? }
+
+      assert_equal 0, @i.retry_limit_cleared_chunk_count
     end
 
     test 'a write that fails during shutdown skips the retry wait' do
@@ -680,6 +687,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       assert{ @i.buffer.queue.size == 0 }
       assert{ @i.buffer.stage.size == 1 }
       assert{ chunks.all?{|c| c.empty? } }
+      assert_equal chunks.size, @i.retry_limit_cleared_chunk_count
     end
 
     test 'retry_max_times can limit maximum times for retries' do
@@ -860,6 +868,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       end
 
       assert_equal 2, @i.rollback_count
+      assert_equal 2, @i.retry_limit_cleared_chunk_count
       assert_empty @i.buffer.dequeued
       assert_empty @i.buffer.queue
       assert_nil @i.retry
