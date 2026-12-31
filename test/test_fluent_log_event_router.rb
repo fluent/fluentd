@@ -77,6 +77,17 @@ class FluentLogEventRouterTest < ::Test::Unit::TestCase
     assert_equal msg, event_router[1]
   end
 
+  test 'when calling start twice, it uses one thread' do
+    d = Fluent::FluentLogEventRouter.new([])
+    d.start
+    thread = d.instance_variable_get(:@thread)
+    d.start
+
+    assert_same thread, d.instance_variable_get(:@thread)
+  ensure
+    d.stop
+  end
+
   test 'when calling stop, it ignores existing events' do
     event_router = []
     stub(event_router).emit_without_input_metrics do |tag, time, record|

@@ -265,6 +265,8 @@ module Fluent
     # Events in passed thread are never emitted.
     def disable_events(thread)
       # this method is not symmetric with #enable_event.
+      # A finished thread still refers to its block, and so to the old plugins after a reload.
+      @threads_exclude_events.select!(&:alive?)
       @threads_exclude_events.push(thread) unless @threads_exclude_events.include?(thread)
     end
 
