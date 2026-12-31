@@ -359,6 +359,28 @@ module Fluent
         raise NotImplementedError, "Implement this method in child class"
       end
 
+      # `compress` can be changed while chunks wait in files, so look at the data of a resumed chunk.
+      def assume_chunk_compress(path)
+        case File.binread(path, 4)
+        when nil then @compress # empty
+        when /\A\x1f\x8b/n then :gzip
+        when "\x28\xb5\x2f\xfd".b then :zstd
+        else :text
+        end
+      end
+      private :assume_chunk_compress
+
+      def convert_resumed_chunk(chunk, chunk_compress)
+        return if chunk_compress == @compress
+
+        log.info "resumed chunk was written with another compress setting", path: chunk.path, compress: chunk_compress
+        return if @compress == :text # chunks are decompressed by default
+
+        chunk.extend(Chunk::CompressionConvertible)
+        chunk.convert_to = @compress
+      end
+      private :convert_resumed_chunk
+
       def generate_chunk(metadata)
         raise NotImplementedError, "Implement this method in child class"
       end

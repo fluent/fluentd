@@ -164,7 +164,9 @@ module Fluent
           end
 
           begin
-            chunk = Fluent::Plugin::Buffer::FileChunk.new(m, path, mode, compress: @compress, decompression_size_limit: @decompression_size_limit) # file chunk resumes contents of metadata
+            chunk_compress = assume_chunk_compress(path)
+            chunk = Fluent::Plugin::Buffer::FileChunk.new(m, path, mode, compress: chunk_compress, decompression_size_limit: @decompression_size_limit) # file chunk resumes contents of metadata
+            convert_resumed_chunk(chunk, chunk_compress)
           rescue Fluent::Plugin::Buffer::FileChunk::FileChunkError => e
             exist_broken_file = true
             handle_broken_files(path, mode, e)
@@ -178,7 +180,7 @@ module Fluent
             # This case can happen when fluentd process is killed by signal or other reasons between creating unstaged chunks and enqueueing them (which renames them) in Buffer#write
             # these chunks(unstaged chunks) has shared the same metadata
             # So perform enqueue step again https://github.com/fluent/fluentd/blob/9d113029d4550ce576d8825bfa9612aa3e55bff0/lib/fluent/plugin/buffer.rb#L364
-            if chunk_size_full?(chunk) || stage.key?(chunk.metadata)
+            if chunk_size_full?(chunk) || stage.key?(chunk.metadata) || chunk_compress != @compress
               chunk.metadata.seq = 0 # metadata.seq should be 0 for counting @queued_num
               queue << chunk.enqueued!
             else

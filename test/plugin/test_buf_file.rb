@@ -735,6 +735,69 @@ class FileBufferTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case 'compress is changed while chunks wait' do
+    include Fluent::Plugin::Compressable
+
+    setup do
+      @bufdir = File.expand_path('../../tmp/buffer_file', __FILE__)
+      FileUtils.rm_r @bufdir if File.exist?(@bufdir)
+      Fluent::Test.setup
+    end
+
+    teardown do
+      FileUtils.rm_rf @bufdir
+    end
+
+    def create_buffer(compress)
+      buffer = Fluent::Plugin::FileBuffer.new
+      buffer.owner = FluentPluginFileBufferTest::DummyOutputPlugin.new
+      buffer.configure(config_element('buffer', '', {'path' => File.join(@bufdir, 'testbuf.*.log'), 'compress' => compress.to_s}))
+      buffer
+    end
+
+    def close_buffer(buffer)
+      buffer.stop; buffer.before_shutdown; buffer.shutdown; buffer.after_shutdown; buffer.close; buffer.terminate
+    end
+
+    data(
+      'text to gzip' => [:text, :gzip],
+      'text to zstd' => [:text, :zstd],
+      'gzip to text' => [:gzip, :text],
+      'gzip to zstd' => [:gzip, :zstd],
+      'zstd to text' => [:zstd, :text],
+      'zstd to gzip' => [:zstd, :gzip],
+    )
+    test '#resume keeps the data of staged and queued chunks readable' do |(from, to)|
+      old = create_buffer(from)
+      old.start
+      old.write({metadata(tag: 'a') => ["old\n"]})
+      old.write({metadata(tag: 'b') => ["old\n"]}, enqueue: true)
+      close_buffer(old)
+
+      buffer = create_buffer(to)
+      buffer.start
+      buffer.write({metadata(tag: 'a') => ["new\n"]})
+
+      # New events must not be added to a chunk in another format.
+      assert_equal({'a' => "new\n"}, buffer.stage.to_h { |m, chunk| [m.tag, chunk.read] })
+      assert_equal ['a', 'b'], buffer.queue.map { |chunk| chunk.metadata.tag }.sort
+      buffer.queue.each do |chunk|
+        assert_equal "old\n", chunk.read
+        assert_equal "old\n", chunk.open(&:read)
+        # Output plugins ask for the current format of the buffer.
+        read = chunk.read(compressed: to)
+        opened = chunk.open(compressed: to) { |io| [io.size, io.read] }
+        written = StringIO.new
+        chunk.write_to(written, compressed: to)
+        assert_equal [read.bytesize, read], opened
+        assert_equal read, written.string.b
+        assert_equal "old\n", to == :text ? read : decompress(read, type: to)
+      end
+    ensure
+      close_buffer(buffer)
+    end
+  end
+
   sub_test_case 'there are some existing file chunks' do
     setup do
       @bufdir = File.expand_path('../../tmp/buffer_file', __FILE__)

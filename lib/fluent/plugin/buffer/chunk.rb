@@ -307,6 +307,40 @@ module Fluent
             end
           end
         end
+
+        # For a resumed chunk whose data was written with another `compress` than the buffer has now.
+        # Output plugins ask for the current one, for example `chunk.open(compressed: :gzip)`.
+        module CompressionConvertible
+          include Fluent::Plugin::Compressable
+
+          attr_writer :convert_to
+
+          def open(**kwargs, &block)
+            return super unless kwargs[:compressed] == @convert_to
+
+            super() do |chunk_io|
+              Tempfile.create('compressed-data', binmode: true) do |output_io|
+                writer = @convert_to == :gzip ? Zlib::GzipWriter.new(output_io) : Zstd::StreamWriter.new(output_io)
+                IO.copy_stream(chunk_io, writer)
+                writer.finish
+                output_io.rewind
+                yield output_io
+              end
+            end
+          end
+
+          def read(**kwargs)
+            return super unless kwargs[:compressed] == @convert_to
+
+            open(**kwargs, &:read)
+          end
+
+          def write_to(io, **kwargs)
+            return super unless kwargs[:compressed] == @convert_to
+
+            open(**kwargs) { |chunk_io| IO.copy_stream(chunk_io, io) }
+          end
+        end
       end
     end
   end

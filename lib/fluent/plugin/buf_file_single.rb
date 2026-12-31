@@ -184,7 +184,9 @@ module Fluent
           end
 
           begin
-            chunk = Fluent::Plugin::Buffer::FileSingleChunk.new(m, path, mode, @key_in_path, compress: @compress, decompression_size_limit: @decompression_size_limit)
+            chunk_compress = assume_chunk_compress(path)
+            chunk = Fluent::Plugin::Buffer::FileSingleChunk.new(m, path, mode, @key_in_path, compress: chunk_compress, decompression_size_limit: @decompression_size_limit)
+            convert_resumed_chunk(chunk, chunk_compress)
             chunk.restore_size(@chunk_format) if @calc_num_records
           rescue Fluent::Plugin::Buffer::FileSingleChunk::FileChunkError => e
             exist_broken_file = true
@@ -194,7 +196,7 @@ module Fluent
 
           case chunk.state
           when :staged
-            if chunk_size_full?(chunk) || stage.key?(chunk.metadata)
+            if chunk_size_full?(chunk) || stage.key?(chunk.metadata) || chunk_compress != @compress
               queue << chunk.enqueued!
             else
               stage[chunk.metadata] = chunk
