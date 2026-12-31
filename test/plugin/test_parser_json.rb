@@ -84,6 +84,40 @@ class JsonParserTest < ::Test::Unit::TestCase
     }
   end
 
+  data('json' => 'json', 'oj' => 'oj')
+  def test_parse_yields_nil_for_malformed_input(parser)
+    @parser.configure('json_parser' => parser)
+    results = []
+    @parser.instance.parse('{') { |time, record| results << [time, record] }
+    assert_equal [[nil, nil]], results
+  end
+
+  data('json' => ['json', JSON::ParserError],
+       'oj' => ['oj', Oj::ParseError],
+       'encoding' => ['oj', EncodingError])
+  def test_parse_propagates_errors_from_the_block((parser, error_class))
+    @parser.configure('json_parser' => parser)
+    records = []
+    error = error_class.new('processing the record failed')
+    raised = assert_raise(error_class) do
+      @parser.instance.parse('{"k":1}') do |_time, record|
+        records << record
+        raise error if record
+      end
+    end
+    assert_same error, raised
+    assert_equal [{'k' => 1}], records
+  end
+
+  def test_parse_io_propagates_eof_from_the_block
+    @parser.configure('json_parser' => 'json')
+    io = StringIO.new('{"k":1}{"k":2}')
+    assert_raise(EOFError) do
+      @parser.instance.parse_io(io) { |_time, _record| raise EOFError }
+    end
+    assert_empty @parser.logs
+  end
+
   data('oj' => 'oj', 'json' => 'json', 'yajl' => 'yajl')
   def test_parse_with_duplicated_key(data)
     @parser.configure('json_parser' => data)
