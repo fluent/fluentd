@@ -230,6 +230,14 @@ module Fluent
       directives.intersect?(MONTH_DIRECTIVES) && directives.intersect?(DAY_DIRECTIVES) && !directives.intersect?(YEAR_DIRECTIVES)
     end
 
+    NUMERIC_OFFSET = /\A(?:z|[+-]\d{2}(?::?\d{2}){0,2})\z/i
+
+    # Returns true if format has a UTC offset or a time zone name: %z, %:z, %::z, %:::z or %Z.
+    def self.format_with_timezone?(format)
+      # %% is matched too, so that the z of %%z is not taken as a directive
+      format.scan(/%(?:%|:{0,3}z|Z)/).any? { |directive| directive != '%%' }
+    end
+
     def initialize(format = nil, localtime = true, timezone = nil, infer_year: true)
       if format.nil? && (timezone || !localtime)
         raise Fluent::ConfigError, "specifying timezone requires time format"
@@ -240,7 +248,7 @@ module Fluent
       @cache2_key = nil
       @cache2_time = nil
 
-      format_with_timezone = format && (format.include?("%z") || format.include?("%Z"))
+      format_with_timezone = format && self.class.format_with_timezone?(format)
 
       utc_offset = case
                    when format_with_timezone then
@@ -278,6 +286,10 @@ module Fluent
                else ->(v){ Fluent::EventTime.parse(v) }
                end
 
+      if format_with_timezone && !format.match?(/%[zZ]/) && (timezone || !localtime)
+        @parse = with_numeric_offset(@parse, format, timezone)
+      end
+
       if infer_year && format && self.class.yearless_format?(format)
         @parse = with_inferred_year(@parse, TimeParser.new("%Y #{format}", localtime, timezone))
       end
@@ -305,6 +317,21 @@ module Fluent
       }
     end
     private :with_inferred_year
+
+    # Uses the offset of the value only when it is numeric, such as +09:00, or Z.
+    # Time.strptime reads an unknown time zone, such as JST, as the host's time zone without an error.
+    def with_numeric_offset(parse, format, timezone)
+      zone_offset = Fluent::Timezone.utc_offset(timezone)
+      ->(v){
+        next parse.call(v) if NUMERIC_OFFSET.match?(Date._strptime(v, format)&.fetch(:zone, nil))
+
+        t = Time.strptime(v, format)
+        sec = t.to_i + t.utc_offset
+        offset = zone_offset.respond_to?(:call) ? zone_offset.call(sec) : zone_offset
+        Fluent::EventTime.new(sec - offset, t.nsec)
+      }
+    end
+    private :with_numeric_offset
 
     # TODO: new cache mechanism using format string
     def parse(value)
