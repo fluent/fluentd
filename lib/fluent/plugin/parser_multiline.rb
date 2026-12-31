@@ -97,12 +97,13 @@ module Fluent
 
           return if m.nil?
 
-          text = m.post_match
-          if text.start_with?("\n")
-            text = text[1..-1]
+          next_text = m.post_match
+          if next_text.start_with?("\n")
+            next_text = next_text[1..-1]
           end
 
-          return if text.empty?
+          return if next_text.empty? || next_text.bytesize >= text.bytesize
+          text = next_text
         end
       end
 
@@ -149,7 +150,7 @@ module Fluent
       end
 
       def check_format_regexp(format, key)
-        if format[0] == '/' && format[-1] == '/'
+        if format.size >= 2 && format[0] == '/' && format[-1] == '/'
           begin
             Regexp.new(format[1..-2], Regexp::MULTILINE)
           rescue => e

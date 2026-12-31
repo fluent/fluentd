@@ -13,7 +13,13 @@ class MultilineParserTest < ::Test::Unit::TestCase
   end
 
   def test_configure_with_invalid_params
-    [{'format100' => '/(?<msg>.*)/'}, {'format1' => '/(?<msg>.*)/', 'format3' => '/(?<msg>.*)/'}, 'format1' => '/(?<msg>.*)'].each { |config|
+    [
+      {'format100' => '/(?<msg>.*)/'},
+      {'format1' => '/(?<msg>.*)/', 'format3' => '/(?<msg>.*)/'},
+      {'format1' => '/(?<msg>.*)'},
+      {'format1' => '/'},
+      {'format1' => '/(?<msg>.*)/', 'format_firstline' => '/'},
+    ].each { |config|
       assert_raise(Fluent::ConfigError) {
         create_parser(config)
       }
@@ -147,5 +153,20 @@ EOS
     r = []
     parser.instance.parse(text) { |_, record| r << record }
     assert_equal [{ 'message_id' => '1' }, nil], r
+  end
+
+  def test_parse_zero_length_match_does_not_loop
+    parser = create_parser('format1' => '/(?<a>a*)/')
+    records = []
+    parser.instance.parse("bbb") { |_, record| records << record }
+    assert_equal [{ 'a' => '' }], records
+
+    records = []
+    parser.instance.parse("aa\nbbb") { |_, record| records << record }
+    assert_equal [{ 'a' => 'aa' }, { 'a' => '' }], records
+
+    records = []
+    parser.instance.parse("\naa") { |_, record| records << record }
+    assert_equal [{ 'a' => '' }, { 'a' => 'aa' }], records
   end
 end
