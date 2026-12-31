@@ -257,8 +257,7 @@ module Fluent
 
         def encode_key(metadata)
           k = @key ? metadata.variables[@key] : metadata.tag
-          k ||= ''
-          URI::RFC2396_PARSER.escape(k, ESCAPE_REGEXP)
+          URI::RFC2396_PARSER.escape(k.to_s, ESCAPE_REGEXP)
         end
 
         def decode_key(key)
