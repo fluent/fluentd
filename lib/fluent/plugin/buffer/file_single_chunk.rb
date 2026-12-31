@@ -257,7 +257,9 @@ module Fluent
 
         def encode_key(metadata)
           k = @key ? metadata.variables[@key] : metadata.tag
-          URI::RFC2396_PARSER.escape(k.to_s, ESCAPE_REGEXP)
+          # An array or a hash is not supported as the key, so it still raises an error.
+          k = k.to_s unless k.is_a?(Array) || k.is_a?(Hash)
+          URI::RFC2396_PARSER.escape(k, ESCAPE_REGEXP)
         end
 
         def decode_key(key)

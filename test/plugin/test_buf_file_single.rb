@@ -308,7 +308,7 @@ class FileSingleBufferTest < Test::Unit::TestCase
       c1.purge
     end
 
-    data('integer' => [0, '0'], 'float' => [1.5, '1.5'], 'true' => [true, 'true'], 'false' => [false, 'false'])
+    data('integer' => [0, '0'], 'float' => [1.5, '1.5'], 'true' => [true, 'true'], 'false' => [false, 'false'], 'nil' => [nil, ''])
     test 'a chunk is saved and resumed when the field key is not a string' do |(value, saved_key)|
       @d = create_driver(FIELD_CONF)
       @p = @d.instance.buffer
@@ -327,6 +327,16 @@ class FileSingleBufferTest < Test::Unit::TestCase
       resumed = metadata(tag: nil, variables: {k: saved_key})
       assert_equal [resumed], @p.stage.keys
       assert_equal "1\n", @p.stage[resumed].read
+    end
+
+    data('array' => [1], 'hash' => {'a' => 1})
+    test 'an array or a hash in the field key raises an error' do |value|
+      @d = create_driver(FIELD_CONF)
+      @p = @d.instance.buffer
+      @p.start
+      assert_raise(NoMethodError) do
+        @p.write({metadata(tag: nil, variables: {k: value}) => ["1\n"]})
+      end
     end
 
     test '#generate_chunk generates blank file chunk with specified permission' do
