@@ -392,8 +392,12 @@ module Fluent
         # Ruby can print a small Float in scientific notation. Apply the
         # exponent before truncating the fraction, without rounding through
         # a Float for string inputs. Three exponent digits cover Float's range.
-        if text.match?(/[eE]/) && /\A[+-]?(?:\d+(?:\.\d+)?|\.\d+)[eE][+-]?\d{1,3}\z/.match?(text)
-          sec, fraction = Rational(text).divmod(1)
+        # Keep the old result outside EventTime's 32-bit seconds range.
+        # A timestamp far in the future can prevent the buffer from flushing.
+        if (text.include?('e'.freeze) || text.include?('E'.freeze)) &&
+           /\A[+-]?(?:\d+(?:\.\d+)?|\.\d+)[eE][+-]?\d{1,3}\z/.match?(text) &&
+           (seconds = Rational(text)).abs < 2**32
+          sec, fraction = seconds.divmod(1)
           time = Fluent::EventTime.new(sec, (fraction * 1_000_000_000).to_i)
         else
           sec_s, nsec_s, _ = text.split('.', 3) # throw away second-dot and later
