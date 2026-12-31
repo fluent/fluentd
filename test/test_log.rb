@@ -327,6 +327,95 @@ class LogTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case "caller location" do
+    data({"Log" => false, "PluginLogger" => true}, keep: true)
+
+    def build_log(plugin_logger, debug: true)
+      logger = ServerEngine::DaemonLogger.new(@log_device, log_level: ServerEngine::DaemonLogger::TRACE)
+      log = Fluent::Log.new(logger)
+      log = Fluent::PluginLogger.new(log) if plugin_logger
+      log.enable_debug(debug)
+      log
+    end
+
+    def test_level_caller_location(plugin_logger)
+      log = build_log(plugin_logger)
+      label = caller_locations(0, 1).first.label
+      line = __LINE__
+      log.trace "message"
+      log.debug "message"
+      log.info "message"
+      log.warn "message"
+      log.error "message"
+      log.fatal "message"
+
+      expected = %w[trace debug info warn error fatal].map.with_index(1) do |level, offset|
+        "#{@timestamp_str} [#{level}]: test/test_log.rb:#{line + offset}:#{label}: message\n"
+      end
+      assert_equal(expected, @log_device.logs)
+    end
+
+    def test_alias_caller_location_with_block(plugin_logger)
+      log = build_log(plugin_logger)
+      label = caller_locations(0, 1).first.label
+      line = __LINE__
+      log.TRACE { "message" }
+      log.DEBUG { "message" }
+      log.INFO { "message" }
+      log.WARN { "message" }
+      log.ERROR { "message" }
+      log.FATAL { "message" }
+
+      expected = %w[trace debug info warn error fatal].map.with_index(1) do |level, offset|
+        "#{@timestamp_str} [#{level}]: test/test_log.rb:#{line + offset}:#{label}: message\n"
+      end
+      assert_equal(expected, @log_device.logs)
+    end
+
+    def test_backtrace_caller_location(plugin_logger)
+      log = build_log(plugin_logger)
+      backtrace = ["frame"]
+      label = caller_locations(0, 1).first.label
+      line = __LINE__
+      log.trace_backtrace(backtrace)
+      log.debug_backtrace(backtrace)
+      log.info_backtrace(backtrace)
+      log.warn_backtrace(backtrace)
+      log.error_backtrace(backtrace)
+      log.fatal_backtrace(backtrace)
+
+      expected = %w[trace debug info warn error fatal].map.with_index(1) do |level, offset|
+        "  #{@timestamp_str} [#{level}]: test/test_log.rb:#{line + offset}:#{label}: frame\n"
+      end
+      assert_equal(expected, @log_device.logs)
+    end
+
+    def test_caller_location_without_directory(plugin_logger)
+      log = build_log(plugin_logger)
+      log.instance_eval('info "message"', 'script.rb', 1)
+      log.instance_eval('warn_backtrace(["frame"])', 'script.rb', 2)
+
+      assert_equal(2, @log_device.logs.size)
+      assert_match(/\A#{Regexp.escape(@timestamp_str)} \[info\]: script\.rb:1:.+: message\n\z/, @log_device.logs[0])
+      assert_match(/\A  #{Regexp.escape(@timestamp_str)} \[warn\]: script\.rb:2:.+: frame\n\z/, @log_device.logs[1])
+    end
+
+    def test_backtrace_without_caller_location(plugin_logger)
+      log = build_log(plugin_logger)
+      Thread.new(["frame"], &log.method(:warn_backtrace)).value
+
+      assert_equal(["  #{@timestamp_str} [warn]: frame\n"], @log_device.logs)
+    end
+
+    def test_caller_location_with_debug_disabled(plugin_logger)
+      log = build_log(plugin_logger, debug: false)
+      log.info "message"
+      log.warn_backtrace(["frame"])
+
+      assert_equal(["#{@timestamp_str} [info]: message\n", "  #{@timestamp_str} [warn]: frame\n"], @log_device.logs)
+    end
+  end
+
   sub_test_case "suppress repeated backtrace" do
     def test_same_log_level
       backtrace = ["line 1", "line 2", "line 3"]
