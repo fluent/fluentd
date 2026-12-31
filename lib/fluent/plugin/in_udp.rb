@@ -58,11 +58,17 @@ module Fluent::Plugin
       unless parser_config
         raise Fluent::ConfigError, "<parse> section is required."
       end
+      extract_config = conf.elements('extract').first
+      if extract_config&.has_key?('time_format')
+        extract_config['time_type'] ||= 'string'
+      end
       super
       @_event_loop_blocking_timeout = @blocking_timeout
       @source_hostname_key ||= @source_host_key if @source_host_key
       @message_length_limit = @body_size_limit if @body_size_limit
 
+      # The parser returns the current time by default for a record without time, which hides time_key of <extract>
+      parser_config['estimate_current_event'] ||= 'false' if @_extract_time_key
       @parser = parser_create(conf: parser_config)
     end
 
@@ -82,14 +88,15 @@ module Fluent::Plugin
         data.chomp! if @remove_newline
         begin
           @parser.parse(data) do |time, record|
-            unless time && record
+            unless record && (time || @_extract_time_key)
               log.on_warn { log.warn "pattern not matched", data: loggable_message(data) }
               next
             end
 
             tag = extract_tag_from_record(record)
             tag ||= @tag
-            time ||= extract_time_from_record(record) || Fluent::EventTime.now
+            next unless time ||= extract_time(record, data)
+
             record[@source_address_key] = sock.remote_addr if @source_address_key
             record[@source_hostname_key] = sock.remote_host if @source_hostname_key
             router.emit(tag, time, record)
@@ -99,6 +106,14 @@ module Fluent::Plugin
     end
 
     private
+
+    # Returns nil when the time value is invalid. Rescue only here, because an emit error is not a time error.
+    def extract_time(record, data)
+      extract_time_from_record(record) || Fluent::EventTime.now
+    rescue Fluent::TimeParser::TimeParseError => e
+      log.on_warn { log.warn "invalid time in message", error: loggable_message(e.message), data: loggable_message(data) }
+      nil
+    end
 
     # fluentd's own log events can go to outputs that make JSON, so
     # bytes that are not valid UTF-8 must not stay in the log as is.

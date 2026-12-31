@@ -65,6 +65,10 @@ module Fluent::Plugin
       unless parser_config
         raise Fluent::ConfigError, "<parse> section is required."
       end
+      extract_config = conf.elements('extract').first
+      if extract_config&.has_key?('time_format')
+        extract_config['time_type'] ||= 'string'
+      end
       super
       raise Fluent::ConfigError, "'delimiter' parameter must not be empty" if @delimiter.empty?
       @_event_loop_blocking_timeout = @blocking_timeout
@@ -97,6 +101,8 @@ module Fluent::Plugin
         end
       end
 
+      # The parser returns the current time by default for a record without time, which hides time_key of <extract>
+      parser_config['estimate_current_event'] ||= 'false' if @_extract_time_key
       @parser = parser_create(conf: parser_config)
     end
 
@@ -146,14 +152,15 @@ module Fluent::Plugin
               end
 
               parse_message(msg) do |time, record|
-                unless time && record
+                unless record && (time || @_extract_time_key)
                   log.on_warn { warn_pattern_not_matched(msg) }
                   next
                 end
 
                 tag = extract_tag_from_record(record)
                 tag ||= @tag
-                time ||= extract_time_from_record(record) || Fluent::EventTime.now
+                next unless time ||= extract_time(record, msg)
+
                 record[@source_address_key] = conn.remote_addr if @source_address_key
                 record[@source_hostname_key] = conn.remote_host if @source_hostname_key
                 router.emit(tag, time, record)
@@ -205,12 +212,13 @@ module Fluent::Plugin
               end
 
               parse_message(msg) do |time, record|
-                unless time && record
+                unless record && (time || @_extract_time_key)
                   log.on_warn { warn_pattern_not_matched(msg) }
                   next
                 end
 
-                time ||= extract_time_from_record(record) || Fluent::EventTime.now
+                next unless time ||= extract_time(record, msg)
+
                 record[@source_address_key] = conn.remote_addr if @source_address_key
                 record[@source_hostname_key] = conn.remote_host if @source_hostname_key
                 es.add(time, record)
@@ -252,6 +260,14 @@ module Fluent::Plugin
 
       log.on_warn { log.warn "failed to parse message", error: loggable_error(e), message: loggable_message(msg[...MAX_LOGGED_MESSAGE_LENGTH]), size: msg.bytesize }
       log.debug_backtrace(e.backtrace)
+    end
+
+    # Returns nil when the time value is invalid. Rescue only here, because an emit error is not a time error.
+    def extract_time(record, msg)
+      extract_time_from_record(record) || Fluent::EventTime.now
+    rescue Fluent::TimeParser::TimeParseError => e
+      log.on_warn { log.warn "invalid time in message", error: loggable_error(e), message: loggable_message(msg[...MAX_LOGGED_MESSAGE_LENGTH]), size: msg.bytesize }
+      nil
     end
 
     def warn_pattern_not_matched(msg)

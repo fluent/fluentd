@@ -259,6 +259,95 @@ class TcpInputTest < Test::Unit::TestCase
       assert event[1].is_a?(Fluent::EventTime)
       assert_equal 'hello', event[2]['msg']
     end
+
+    test 'do not handle an emit error as an invalid time' do
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+        <extract>
+          tag_key tag
+          time_key ts
+        </extract>
+      !)
+      error = Fluent::TimeParser::TimeParseError.new("emit failed")
+      flexmock(d.instance.router).should_receive(:emit).and_raise(error)
+
+      assert_raise(error) do
+        d.run(expect_records: 1, timeout: 10) do
+          create_tcp_socket('127.0.0.1', @port) { |sock| sock.send(%Q({"k":"1"}\n), 0) }
+        end
+      end
+    end
+
+    data("batch_emit", { tag_key: "" }, keep: true)
+    data("single_emit", { tag_key: "tag_key tag" }, keep: true)
+    test 'extract time from record field' do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+        <extract>
+          #{data[:tag_key]}
+          time_key ts
+          time_type unixtime
+          time_format %Y
+        </extract>
+      !)
+      d.run(expect_records: 2, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send(%Q({"k":"1","ts":1500000000}\n{"k":"2"}\n), 0)
+        end
+      end
+
+      assert_equal([{"k" => "1"}, {"k" => "2"}], d.events.map { |_tag, _time, record| record })
+      assert_equal_event_time(Fluent::EventTime.new(1500000000), d.events[0][1])
+      # The current time is used for a record without the field
+      assert_operator(d.events[1][1].to_i, :>, 1500000000)
+    end
+
+    test 'prefer time_key of <parse> to that of <extract>' do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+          time_key parsed
+          time_type unixtime
+        </parse>
+        <extract>
+          #{data[:tag_key]}
+          time_key ts
+          time_type unixtime
+        </extract>
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send(%Q({"k":"1","parsed":1400000000,"ts":1500000000}\n), 0)
+        end
+      end
+
+      assert_equal_event_time(Fluent::EventTime.new(1400000000), d.events[0][1])
+    end
+
+    test 'drop only the line whose time is invalid' do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+        <extract>
+          #{data[:tag_key]}
+          time_key ts
+          time_format %Y-%m-%d
+        </extract>
+      !)
+      d.run(expect_records: 2, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) do |sock|
+          sock.send(%Q({"k":"1","ts":"2017-07-14"}\n{"k":"2","ts":"bad"}\n{"k":"3","ts":"2017-07-15"}\n), 0)
+        end
+      end
+
+      assert_equal([{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record })
+      assert(d.logs.any? { |log| log.include?("[warn]: invalid time in message") })
+    end
   end
 
   sub_test_case "regexp parser encoding" do
