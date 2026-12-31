@@ -56,7 +56,18 @@ class RecordAccessorHelperTest < Test::Unit::TestCase
       assert_equal [0, 'key1', 1, 'key2'], result
     end
 
+    data('dot' => '$.key1[0][1]',
+         'bracket' => "$['key1'][0][1]")
+    test "consecutive array indices" do |param|
+      result = Fluent::PluginHelper::RecordAccessor::Accessor.parse_parameter(param)
+      assert_equal ['key1', 0, 1], result
+    end
+
     data("missing ']'" => "$['key1'",
+         "trailing '[' with dot" => "$.key1[",
+         "trailing '[' with bracket" => "$['key1'][",
+         "text between indices with dot" => "$.key1[0]foo[1]",
+         "text between indices with bracket" => "$['key1'][0]foo[1]",
          "missing array index with dot" => "$.hello[]",
          "missing array index with bracket" => "$[]",
          "non-integer array index with dot" => "$.key1[x]",
