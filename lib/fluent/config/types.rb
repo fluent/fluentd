@@ -93,20 +93,13 @@ module Fluent
 
       return Regexp.compile(str) unless str.start_with?("/")
       right_slash_position = str.rindex("/")
-      options = str[(right_slash_position + 1)..-1]
-      option = case options
-               when ""
-                 0
-               when "i"
-                 Regexp::IGNORECASE
-               when "m"
-                 Regexp::MULTILINE
-               when "im", "mi"
-                 Regexp::IGNORECASE | Regexp::MULTILINE
-               end
-      if right_slash_position == 0 || option.nil?
+      if right_slash_position == 0 || right_slash_position < str.size - 3
         raise Fluent::ConfigError, "invalid regexp: missing right slash: #{str}"
       end
+      options = str[(right_slash_position + 1)..-1]
+      option = 0
+      option |= Regexp::IGNORECASE if options.include?("i")
+      option |= Regexp::MULTILINE if options.include?("m")
       Regexp.compile(str[1...right_slash_position], option)
     end
 

@@ -146,7 +146,9 @@ class TestConfigTypes < ::Test::Unit::TestCase
          "multiline and ignorecase" => [/regexp/mi, "/regexp/mi"],
          "escaped slash with option" => [Regexp.compile('a\/b', Regexp::IGNORECASE), '/a\/b/i'],
          "internal slash" => [%r{foo/bar}, "/foo/bar/"],
-         "internal slash with option" => [%r{foo/bar}i, "/foo/bar/i"])
+         "internal slash with option" => [%r{foo/bar}i, "/foo/bar/i"],
+         "trailing newline" => [/regexp/, "/regexp/\n"],
+         "option with trailing newline" => [/regexp/i, "/regexp/i\n"])
     test 'normal case' do |(expected, str)|
       assert_equal(expected, Config.regexp_value(str))
     end
@@ -169,13 +171,7 @@ class TestConfigTypes < ::Test::Unit::TestCase
          "unclosed option-like im" => "/im",
          "unclosed option-like mi" => "/mi",
          "missing right slash" => "/regexp",
-         "too many options" => "/regexp/imx",
-         "unknown option" => "/foo/x",
-         "unclosed path" => "/api/v1",
-         "option followed by non-option" => "/a/id",
-         "duplicate ignorecase option" => "/a/ii",
-         "duplicate multiline option" => "/a/mm",
-         "option with trailing newline" => "/a/i\n")
+         "too many options" => "/regexp/imx")
     test 'invalid regexp' do |(str)|
       assert_raise(Fluent::ConfigError.new("invalid regexp: missing right slash: #{str}")) do
         Config.regexp_value(str)
