@@ -25,6 +25,8 @@ module Fluent::Plugin
     # To preserve compatibility with TailInput subclasses, TailInput passes its
     # line-processing methods as handlers. This keeps subclass overrides in the
     # call path, and super reaches this built-in implementation.
+    # convert_handler is called for every line, so TailInput passes it only if
+    # a subclass may override the conversion.
     class LineFeeder
       MAX_LOGGED_MESSAGE_LENGTH = 16 * 1024
 
@@ -43,7 +45,7 @@ module Fluent::Plugin
                                          else
                                            method(:parse_singleline)
                                          end
-        @convert_handler = convert_handler || method(:convert_line_to_event)
+        @convert_handler = convert_handler
         @flush_handler = flush_handler || method(:flush_buffer)
       end
 
@@ -176,9 +178,7 @@ module Fluent::Plugin
 
       def parse_singleline(lines, tail_watcher)
         es = Fluent::MultiEventStream.new
-        lines.each { |line|
-          @convert_handler.call(line, es, tail_watcher)
-        }
+        lines.each { |line| convert(line, es, tail_watcher) }
         es
       end
 
@@ -203,13 +203,13 @@ module Fluent::Plugin
             end
             if firstline
               if lb
-                @convert_handler.call(lb, es, tail_watcher)
+                convert(lb, es, tail_watcher)
               end
               lb = line
             else
               if lb.nil?
                 if @emit_unmatched_lines
-                  @convert_handler.call(line, es, tail_watcher)
+                  convert(line, es, tail_watcher)
                 end
                 @log.warn "got incomplete line before first line from #{tail_watcher.path}: #{line.inspect}"
               else
@@ -223,7 +223,7 @@ module Fluent::Plugin
             lb << line
             parsed = parse_or_warn(lb, tail_watcher) { |time, record|
               if time && record
-                @convert_handler.call(lb, es, tail_watcher)
+                convert(lb, es, tail_watcher)
                 lb = ''
               end
             }
@@ -235,6 +235,16 @@ module Fluent::Plugin
       end
 
       private
+
+      # Method#call for every line is costly, so call the built-in method directly
+      # without a handler.
+      def convert(line, es, tail_watcher)
+        if @convert_handler
+          @convert_handler.call(line, es, tail_watcher)
+        else
+          convert_line_to_event(line, es, tail_watcher)
+        end
+      end
 
       # Checks the line on a copy with invalid bytes replaced if the line itself
       # can't be checked. The copy is used only for this check.
