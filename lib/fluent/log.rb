@@ -174,6 +174,7 @@ module Fluent
                              ignore_same_log_interval: @ignore_same_log_interval)
       clone.format = @format
       clone.time_format = @time_format
+      clone.enable_color(enable_color?)
       clone.log_event_enabled = @log_event_enabled
       clone.force_stacktrace_level(@forced_stacktrace_level)
       # optional headers/attrs are not copied, because new PluginLogger should have another one of it
