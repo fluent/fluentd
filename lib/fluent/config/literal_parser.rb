@@ -260,7 +260,7 @@ EOM
 
             if parsed
               # ignore chars as comment before newline
-              while (char = getch) != "\n"
+              while (char = getch) && char != "\n"
                 # ignore comment char
               end
               buffer << line_buffer + "\n"
