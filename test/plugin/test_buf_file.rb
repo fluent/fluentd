@@ -821,6 +821,50 @@ class FileBufferTest < Test::Unit::TestCase
       close_buffer(buffer) if buffer
     end
 
+    test '#resume works when a custom format has a private formatted_to_msgpack_binary' do
+      klass = Class.new(Fluent::Plugin::Output) do
+        def format(tag, time, record)
+          [time, record].to_msgpack
+        end
+
+        def write(chunk)
+        end
+
+        private
+
+        def formatted_to_msgpack_binary
+          true
+        end
+      end
+      data = [0, {'message' => 'a'}].to_msgpack
+      old = create_buffer(:text, klass)
+      old.start
+      old.write({metadata(tag: 'a') => [data]})
+      close_buffer(old)
+
+      buffer = create_buffer(:text, klass)
+      buffer.start
+      assert_equal [data], buffer.stage.values.map(&:read)
+    ensure
+      close_buffer(buffer) if buffer
+    end
+
+    test '#resume takes data with a zstd skippable frame for zstd' do
+      old = create_buffer(:zstd)
+      old.start
+      old.write({metadata(tag: 'a') => ["message\n"]})
+      path = old.stage.values.first.path
+      close_buffer(old)
+      data = [0x184d2a50, 4].pack('V2') + 'info' + Zstd.compress("message\n")
+      File.binwrite(path, data)
+
+      buffer = create_buffer(:zstd)
+      buffer.start
+      assert_equal [data], buffer.stage.values.map { |chunk| chunk.read(compressed: :zstd) }
+    ensure
+      close_buffer(buffer) if buffer
+    end
+
     test '#resume does not take a chunk filled with NUL for a text one' do
       old = create_buffer(:gzip)
       old.start
