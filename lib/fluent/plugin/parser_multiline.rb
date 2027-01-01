@@ -82,12 +82,14 @@ module Fluent
 
       def parse(text, &block)
         loop do
+          reported = false
           m =
             if @unmatched_lines
               @parser.call(text) do |time, record|
                 if time && record
                   yield(time, record)
                 else
+                  reported = true
                   yield(Fluent::EventTime.now, { 'unmatched_line' => text })
                 end
               end
@@ -97,12 +99,22 @@ module Fluent
 
           return if m.nil?
 
-          text = m.post_match
-          if text.start_with?("\n")
-            text = text[1..-1]
+          next_text = m.post_match
+          if next_text.start_with?("\n")
+            next_text = next_text[1..-1]
           end
 
-          return if text.empty?
+          return if next_text.empty?
+          if next_text.bytesize >= m.string.bytesize
+            # The match consumed nothing, so matching again would never end.
+            if !@unmatched_lines
+              yield(nil, nil)
+            elsif !reported
+              yield(Fluent::EventTime.now, { 'unmatched_line' => next_text })
+            end
+            return
+          end
+          text = next_text
         end
       end
 
@@ -149,7 +161,7 @@ module Fluent
       end
 
       def check_format_regexp(format, key)
-        if format[0] == '/' && format[-1] == '/'
+        if format.size >= 2 && format[0] == '/' && format[-1] == '/'
           begin
             Regexp.new(format[1..-2], Regexp::MULTILINE)
           rescue => e
