@@ -718,6 +718,23 @@ class LogTest < Test::Unit::TestCase
     assert_equal(color, log.dup.enable_color?)
   end
 
+  data(enabled: true, disabled: false)
+  def test_dup_debug(debug)
+    log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
+    log.enable_debug(debug)
+    logger = Fluent::PluginLogger.new(log.dup)
+
+    label = caller_locations(0, 1).first.label
+    line = __LINE__
+    logger.info "message"
+    logger.warn_backtrace(["frame"])
+
+    info_location = debug ? "test/test_log.rb:#{line + 1}:#{label}: " : ""
+    warn_location = debug ? "test/test_log.rb:#{line + 2}:#{label}: " : ""
+    assert_equal(["#{@timestamp_str} [info]: #{info_location}message\n",
+                  "  #{@timestamp_str} [warn]: #{warn_location}frame\n"], @log_device.logs)
+  end
+
   def test_format_json
     logdev = @log_device
     logger = ServerEngine::DaemonLogger.new(logdev)
