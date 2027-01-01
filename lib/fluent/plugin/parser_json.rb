@@ -72,7 +72,11 @@ module Fluent
 
         if parsed_json.is_a?(Hash)
           time = parse_time(parsed_json)
-          time, parsed_json = convert_values(time, parsed_json) if @execute_convert_values
+          begin
+            time, parsed_json = convert_values(time, parsed_json) if @execute_convert_values
+          rescue EncodingError # e.g. null_value_pattern can't be matched with the value
+            return yield nil, nil
+          end
           yield time, parsed_json
         elsif parsed_json.is_a?(Array)
           parsed_json.each do |record|
@@ -81,7 +85,11 @@ module Fluent
               next
             end
             time = parse_time(record)
-            time, record = convert_values(time, record) if @execute_convert_values
+            begin
+              time, record = convert_values(time, record) if @execute_convert_values
+            rescue EncodingError # e.g. null_value_pattern can't be matched with the value
+              return yield nil, nil
+            end
             yield time, record
           end
         else

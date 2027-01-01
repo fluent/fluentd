@@ -109,6 +109,19 @@ class JsonParserTest < ::Test::Unit::TestCase
     assert_equal [{'k' => 1}], records
   end
 
+  data('oj' => 'oj', 'json' => 'json')
+  def test_parse_yields_nil_when_null_value_pattern_is_incompatible(parser)
+    # Fluentd reads a pattern in a YAML config file as a binary string.
+    @parser.configure('json_parser' => parser, 'null_value_pattern' => '^(なし|-)$'.b)
+    results = []
+    @parser.instance.parse('{"k":"東京"}') { |time, record| results << [time, record] }
+    assert_equal [[nil, nil]], results
+
+    results.clear
+    @parser.instance.parse('[{"time":1,"k":"-"},{"k":"東京"},{"k":"after"}]') { |time, record| results << [time, record] }
+    assert_equal [[1, {'k' => nil}], [nil, nil]], results
+  end
+
   def test_parse_io_propagates_eof_from_the_block
     @parser.configure('json_parser' => 'json')
     io = StringIO.new('{"k":1}{"k":2}')
