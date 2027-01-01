@@ -426,6 +426,47 @@ class YamlParserTest < Test::Unit::TestCase
         assert_equal("filter", config.elements[0].name) # included section
       end
 
+      def test_include_multiple_relative_paths
+        write_config "#{TMP_DIR}/relative_includes/sub/a.yaml", <<~EOS
+        - source:
+            $type: sample
+        EOS
+        write_config "#{TMP_DIR}/relative_includes/sub/b.yaml", <<~EOS
+        - match:
+            $tag: "**"
+            $type: stdout
+        EOS
+        write_config "#{TMP_DIR}/relative_includes/main.yaml", <<~EOS
+        config:
+          - !include sub/a.yaml
+          - !include sub/b.yaml
+        EOS
+        config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/relative_includes/main.yaml")
+        assert_equal(["source", "match"], config.elements.map(&:name))
+      end
+
+      def test_include_nested_relative_path_followed_by_main_include
+        write_config "#{TMP_DIR}/nested_includes/sub/a.yaml", <<~EOS
+        !include nested.yaml
+        EOS
+        write_config "#{TMP_DIR}/nested_includes/sub/nested.yaml", <<~EOS
+        - source:
+            $type: sample
+        EOS
+        write_config "#{TMP_DIR}/nested_includes/b.yaml", <<~EOS
+        - match:
+            $tag: "**"
+            $type: stdout
+        EOS
+        write_config "#{TMP_DIR}/nested_includes/main.yaml", <<~EOS
+        config:
+          - !include sub/a.yaml
+          - !include b.yaml
+        EOS
+        config = Fluent::Config::YamlParser.parse("#{TMP_DIR}/nested_includes/main.yaml")
+        assert_equal(["source", "match"], config.elements.map(&:name))
+      end
+
       def test_include_mapping_file_in_config_list
         write_config "#{TMP_DIR}/both.yaml", <<~EOS
         source:
