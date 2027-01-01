@@ -309,6 +309,16 @@ EOA
 ]
 EOA
       test(json_array_with_tailing_comma) { assert_parse_error(json_array_with_tailing_comma) }
+      test('comment at EOF') { assert_parse_error('[1, 2 # comment') }
+      test('bare # at EOF') { assert_parse_error('[1, 2 #') }
+      test('comment with trailing comma at EOF') { assert_parse_error('[1, 2, # comment') }
+      test('comment with CRLF') { assert_text_parsed_as_json([1, 2], "[1, # comment\r\n2]") }
+      test('# inside string') { assert_text_parsed_as_json(["a # not comment"], '["a # not comment"]') }
+      test('incomplete array with comment at EOF in V1Parser.parse') do
+        assert_raise(Fluent::ConfigParseError) do
+          Fluent::Config::V1Parser.parse("key [1, 2 # comment", "(test)", File.dirname(__FILE__))
+        end
+      end
     end
 
     sub_test_case 'map parsing' do
@@ -345,6 +355,16 @@ EOA
 }
 EOH
       test(json_hash_with_comment) { assert_text_parsed_as_json({"a"=>1,"b"=>2,"c"=>3}, json_hash_with_comment) }
+      test('comment at EOF') { assert_parse_error('{"a": 1 # comment') }
+      test('bare # at EOF') { assert_parse_error('{"a": 1 #') }
+      test('comment with trailing comma at EOF') { assert_parse_error('{"a": 1, # comment') }
+      test('comment with CRLF') { assert_text_parsed_as_json({"a"=>1,"b"=>2}, "{\"a\": 1, # comment\r\n\"b\": 2}") }
+      test('# inside string') { assert_text_parsed_as_json({"a"=>"b # not comment"}, '{"a":"b # not comment"}') }
+      test('incomplete hash with comment at EOF in V1Parser.parse') do
+        assert_raise(Fluent::ConfigParseError) do
+          Fluent::Config::V1Parser.parse('key {"a": 1 # comment', "(test)", File.dirname(__FILE__))
+        end
+      end
     end
   end
 end
