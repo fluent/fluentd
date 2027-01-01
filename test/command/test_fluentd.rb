@@ -307,6 +307,31 @@ CONF
     end
   end
 
+  data("short" => ["-d", "worker.pid"],
+       "attached" => ["-dworker.pid"],
+       "long" => ["--daemon", "worker.pid"],
+       "equals" => ["--daemon=worker.pid"],
+       "abbreviated" => ["--daem", "worker.pid"],
+       "grouped" => ["-vdworker.pid"])
+  test "daemon option forms without a supervisor" do |options|
+    conf_path = create_conf_file("daemon.conf", "")
+    # Capture the spawn fallback arguments without starting a daemon.
+    probe = create_plugin_file("daemon_probe.rb", <<~'RUBY')
+      require 'fluent/daemonizer'
+      class Fluent::Daemonizer
+        def self.daemonize(pid_path, args)
+          puts "daemon: #{pid_path}, worker: #{args.inspect}"
+        end
+      end
+    RUBY
+    common = ["--no-supervisor", "-r", probe]
+    expected = ["-c", conf_path, *common]
+    expected << "-v" if options.first == "-vdworker.pid"
+    expected << "--suppress-config-dump"
+    cmdline = create_cmdline(conf_path, *common, *options, "--suppress-config-dump")
+    assert_log_matches(cmdline, "daemon: worker.pid, worker: #{expected.inspect}")
+  end
+
   sub_test_case 'with --conf-encoding' do
     test 'runs successfully' do
       conf = <<CONF
