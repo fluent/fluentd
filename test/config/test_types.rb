@@ -334,6 +334,7 @@ class TestConfigTypes < ::Test::Unit::TestCase
          "symbolize keys" => [{x: "v", k: 1}, '{"x":"v","k":1}', {symbolize_keys: true}],
          "value_type: :string" => [{x: "v", k: "1"}, 'x:v,k:1', {symbolize_keys: true, value_type: :string}],
          "value_type: :string 2" => [{x: "v", k: "1"}, '{"x":"v","k":1}', {symbolize_keys: true, value_type: :string}],
+         "value_type: :string w/ booleans" => [{"x" => "true", "k" => "false"}, '{"x":true,"k":false}', {value_type: :string}],
          "value_type: :integer" => [{x: 0, k: 1}, 'x:0,k:1', {symbolize_keys: true, value_type: :integer}],
          "time 1" => [{"x"=>1,"y"=>60,"z"=>3600}, '{"x":"1s","y":"1m","z":"1h"}', {value_type: :time}],
          "time 2" => [{"x"=>1,"y"=>60,"z"=>3600}, 'x:1s,y:1m,z:1h', {value_type: :time}])
@@ -403,6 +404,8 @@ class TestConfigTypes < ::Test::Unit::TestCase
          "integers" => [[1,2,1], '[1,2,1]', {}],
          "value_type: :integer w/ quote" => [[1,2,1], '["1","2","1"]', {value_type: :integer}],
          "value_type: :integer w/o quote" => [[1,2,1], '1,2,1', {value_type: :integer}],
+         "value_type: :string w/ booleans" => [["true","false","1"], '[true,false,1]', {value_type: :string}],
+         "bare true w/ value_type: :string" => [["true"], true, {value_type: :string}],
          "bare integer (YAML scalar)" => [[503], 503, {}],
          "bare integer w/ value_type" => [[503], 503, {value_type: :integer}],
          "bare float (YAML scalar)" => [[1.5], 1.5, {}],
