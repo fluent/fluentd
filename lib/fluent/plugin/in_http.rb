@@ -493,7 +493,7 @@ module Fluent::Plugin
 
         if expect
           if expect == '100-continue'.freeze
-            if !size || size < @body_size_limit
+            if !size || size <= @body_size_limit
               send_response_nobody("100 Continue", {})
             else
               send_response_and_close("413 Request Entity Too Large", {}, "Too large")
