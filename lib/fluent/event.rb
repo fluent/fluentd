@@ -296,9 +296,12 @@ module Fluent
       super
     end
 
-    def to_compressed_msgpack_stream(time_int: false, packer: nil)
+    def to_compressed_msgpack_stream(time_int: false, packer: nil, type: :gzip)
       # time_int is always ignored because @data is always packed binary in this class
-      @compressed_data
+      return @compressed_data if type == @type
+
+      # The caller stores the result as `type`, so convert data that is in another format.
+      super
     end
 
     private
