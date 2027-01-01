@@ -631,8 +631,11 @@ module Fluent
       if @debug_mode
         location = caller_locations(depth + 2, 1)&.first
         if location&.path
-          file = location.path.split('/').last(2).join('/')
-          return "#{log_msg}#{file}:#{location.lineno}:#{location.label}: "
+          file = location.path.b.split('/').last(2).join('/')
+          source = "#{file}:#{location.lineno}:#{location.label.b}"
+          # A non-ASCII location cannot be joined with a message in another encoding.
+          source = source.dump[1..-2] unless source.ascii_only?
+          return "#{log_msg}#{source}: "
         end
       end
       return log_msg

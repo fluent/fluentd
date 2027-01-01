@@ -414,6 +414,21 @@ class LogTest < Test::Unit::TestCase
 
       assert_equal(["#{@timestamp_str} [info]: message\n", "  #{@timestamp_str} [warn]: frame\n"], @log_device.logs)
     end
+
+    def test_non_ascii_caller_location(plugin_logger)
+      message = "\u3042"
+      paths = ["/\u65E5\u672C/in_x.rb", "/\u65E5\u672C/in_x.rb".b, "/\xFF/\u65E5\u672C/in_x.rb"]
+      location = '\xE6\x97\xA5\xE6\x9C\xAC/in_x.rb:1:\xE8\xA8\x98\xE9\x8C\xB2'
+      expected = ["#{@timestamp_str} [info]: #{location}: #{message}\n", "  #{@timestamp_str} [warn]: #{location}: #{message}\n"]
+      paths.product([message, message.b]) do |path, msg|
+        @log_device.reset
+        log = build_log(plugin_logger)
+        log.instance_eval("def \u8A18\u9332(m) = [info(m), warn_backtrace([m])]", path, 1)
+        log.public_send(:"\u8A18\u9332", msg)
+
+        assert_equal(expected.map(&:b), @log_device.logs.map(&:b))
+      end
+    end
   end
 
   sub_test_case "suppress repeated backtrace" do
