@@ -196,6 +196,13 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
 
       assert{ @i.write_count > 1 }
       assert{ @i.num_errors > 1 }
+
+      @i.register(:write) { |_chunk| }
+      Timecop.freeze(@i.next_flush_time)
+      @i.flush_thread_wakeup
+      waiting(4) { Thread.pass until @i.retry.nil? }
+
+      assert_equal 0, @i.drop_retry_limit_chunk_count
     end
 
     test 'a write that fails during shutdown skips the retry wait' do
@@ -680,6 +687,8 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       assert{ @i.buffer.queue.size == 0 }
       assert{ @i.buffer.stage.size == 1 }
       assert{ chunks.all?{|c| c.empty? } }
+      assert_equal chunks.size, @i.drop_retry_limit_chunk_count
+      assert_equal chunks.size, @i.statistics['output']['drop_retry_limit_chunk_count']
     end
 
     test 'retry_max_times can limit maximum times for retries' do
@@ -816,6 +825,27 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       assert(@i.buffer.queue.all?{|c| c.empty? })
     end
 
+    test 'does not hold the buffer lock when it calls clear_queue! at the retry limit' do
+      hash = { 'flush_mode' => 'lazy', 'flush_thread_count' => 0, 'retry_max_times' => 0 }
+      @i.configure(config_element('ROOT','',{},[config_element('buffer','tag',hash)]))
+      @i.register(:prefer_buffered_processing){ true }
+      @i.register(:write){ |_chunk| raise 'yay, your #write must fail' }
+      lock_held = nil
+      @i.buffer.define_singleton_method(:clear_queue!) do |&block|
+        lock_held = mon_owned?
+        super(&block)
+      end
+      @i.start
+      @i.after_start
+
+      @i.emit_events('test.tag', dummy_event_stream())
+      @i.buffer.enqueue_all(true)
+      @i.send(:try_flush)
+
+      assert_false lock_held
+      assert_equal 1, @i.drop_retry_limit_chunk_count
+    end
+
     data('explicit rollback' => :explicit, 'delayed commit timeout' => :timeout)
     test 'logs dropped records when a rollback reaches the retry limit' do |rollback|
       hash = {
@@ -860,6 +890,7 @@ class BufferedOutputRetryTest < Test::Unit::TestCase
       end
 
       assert_equal 2, @i.rollback_count
+      assert_equal 2, @i.drop_retry_limit_chunk_count
       assert_empty @i.buffer.dequeued
       assert_empty @i.buffer.queue
       assert_nil @i.retry

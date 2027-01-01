@@ -1797,6 +1797,7 @@ class FileBufferTest < Test::Unit::TestCase
         end
 
         assert_equal [1, 2, 2, 2], Array.new(4) { reach_retry_limit.call }
+        assert_equal 4, output.drop_retry_limit_chunk_count
         assert_equal 2, output.log.out.logs.count { |l| l.include?("to stay within evacuate_limit_size") }
 
         FileUtils.rm(Dir.glob(File.join(evacuate_dir(plugin_id), "*")))

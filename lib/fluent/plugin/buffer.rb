@@ -691,6 +691,7 @@ module Fluent
       def clear_queue!
         log.on_trace { log.trace "clearing queue", instance: self.object_id }
 
+        cleared_num = 0
         evacuate_budget = nil
         skipped_num = 0
         skipped_bytesize = 0
@@ -699,6 +700,7 @@ module Fluent
           until @queue.empty?
             begin
               q = @queue.shift
+              cleared_num += 1
               if @evacuate_limit_size.nil?
                 evacuate_chunk(q)
               elsif @evacuate_limit_size > 0
@@ -724,6 +726,8 @@ module Fluent
         if skipped_num > 0
           log.warn "some chunks are purged without being evacuated to stay within evacuate_limit_size.", evacuate_limit_size: @evacuate_limit_size, chunks: skipped_num, bytesize: skipped_bytesize
         end
+
+        yield cleared_num if block_given?
       end
 
       def evacuate_chunk(chunk)
