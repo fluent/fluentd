@@ -361,8 +361,11 @@ module Fluent
 
       # `compress` can be changed while chunks wait in files, so look at the data of a resumed chunk.
       def assume_chunk_compress(path)
+        # Data from a custom format can start with the same bytes, for example when a record has a gzip payload.
+        return :text if @compress == :text && owner.implement?(:custom_format) && !owner.formatted_to_msgpack_binary
+
         case File.binread(path, 4)
-        when nil then @compress # empty
+        when nil, "\0\0\0\0".b then @compress # empty, or filled with NUL by a power failure
         when /\A\x1f\x8b/n then :gzip
         when "\x28\xb5\x2f\xfd".b then :zstd
         else :text

@@ -311,8 +311,6 @@ module Fluent
         # For a resumed chunk whose data was written with another `compress` than the buffer has now.
         # Output plugins ask for the current one, for example `chunk.open(compressed: :gzip)`.
         module CompressionConvertible
-          include Fluent::Plugin::Compressable
-
           attr_writer :convert_to
 
           def open(**kwargs, &block)

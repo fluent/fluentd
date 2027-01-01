@@ -675,12 +675,14 @@ class FileSingleBufferTest < Test::Unit::TestCase
         assert_equal "old\n", chunk.open(&:read)
         # Output plugins ask for the current format of the buffer.
         read = chunk.read(compressed: to)
-        opened = chunk.open(compressed: to) { |io| [io.size, io.read] }
+        size, opened = chunk.open(compressed: to) { |io| [io.size, io.read] }
         written = StringIO.new
         chunk.write_to(written, compressed: to)
-        assert_equal [read.bytesize, read], opened
-        assert_equal read, written.string.b
-        assert_equal "old\n", to == :text ? read : decompress(read, type: to)
+        assert_equal opened.bytesize, size
+        # Don't compare the compressed data. The gzip header has the current time.
+        [read, opened, written.string].each do |data|
+          assert_equal "old\n", to == :text ? data : decompress(data, type: to)
+        end
       end
     ensure
       close_buffer(buffer)
@@ -701,6 +703,61 @@ class FileSingleBufferTest < Test::Unit::TestCase
       assert_equal [1000], buffer.stage.values.map(&:size)
     ensure
       close_buffer(buffer)
+    end
+
+    test '#resume does not decompress a gzip payload written by a custom format' do
+      klass = Class.new(Fluent::Plugin::Output) do
+        def format(tag, time, record)
+          record['message']
+        end
+
+        def write(chunk)
+        end
+      end
+      payload = Zlib.gzip('message') + "\n"
+      old = create_buffer(:text, klass)
+      old.start
+      old.write({metadata(tag: 'a') => [payload]})
+      close_buffer(old)
+
+      buffer = create_buffer(:text, klass)
+      buffer.start
+      assert_equal [payload], buffer.stage.values.map(&:read)
+    ensure
+      close_buffer(buffer) if buffer
+    end
+
+    test '#resume does not take a chunk filled with NUL for a text one' do
+      old = create_buffer(:gzip)
+      old.start
+      old.write({metadata(tag: 'a') => ["message\n"]})
+      path = old.stage.values.first.path
+      close_buffer(old)
+      File.binwrite(path, "\0" * File.size(path))
+
+      buffer = create_buffer(:gzip)
+      buffer.start
+      assert_raise(Zlib::GzipFile::Error) { (buffer.stage.values + buffer.queue).first.read }
+    ensure
+      close_buffer(buffer) if buffer
+    end
+
+    test '#resume does not add new events to a chunk whose records cannot be counted' do
+      klass = FluentPluginFileSingleBufferTest::DummyOutputMPPlugin
+      old = create_buffer(:text, klass)
+      old.start
+      old.write({metadata(tag: 'a') => ["\xc1".b]})
+      close_buffer(old)
+
+      buffer = create_buffer(:text, klass)
+      buffer.start
+      event = [1, {'message' => 'new'}].to_msgpack
+      buffer.write({metadata(tag: 'a') => [event]})
+
+      assert_equal ["\xc1".b], buffer.queue.map(&:read)
+      assert_equal [event], buffer.stage.values.map(&:read)
+    ensure
+      close_buffer(buffer) if buffer
     end
   end
 

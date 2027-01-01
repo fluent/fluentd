@@ -225,8 +225,6 @@ module Fluent
               f.each_line { |l| count += 1 }
             end
           }
-        rescue
-          # Don't stop resuming only for the number of records. Broken data is handled when it is flushed.
         ensure
           @size = count
         end
