@@ -527,5 +527,22 @@ module EventTest
         i += 1
       }
     end
+
+    data(
+      'gzip to gzip' => [:gzip, :gzip],
+      'gzip to zstd' => [:gzip, :zstd],
+      'zstd to gzip' => [:zstd, :gzip],
+      'zstd to zstd' => [:zstd, :zstd],
+    )
+    test 'to_compressed_msgpack_stream returns the requested type' do |(from, to)|
+      entries = compress(@packed_record, type: from)
+      es = CompressedMessagePackEventStream.new(entries, compress: from)
+
+      compressed_stream = es.to_compressed_msgpack_stream(type: to)
+
+      assert_equal @packed_record, decompress(compressed_stream, type: to)
+      # Data that already has the requested type is passed on as is.
+      assert_equal from == to, compressed_stream.equal?(entries)
+    end
   end
 end

@@ -136,6 +136,31 @@ class BufferedOutputCompressTest < Test::Unit::TestCase
   end
 
   data(
+    'gzip events in a zstd buffer' => [:gzip, :zstd],
+    'zstd events in a gzip buffer' => [:zstd, :gzip],
+    'zstd events in a zstd buffer' => [:zstd, :zstd],
+  )
+  test 'keep already compressed events in the compression format of the buffer' do |(event_type, buffer_type)|
+    @i = create_output(:async)
+    @i.configure(config_element('ROOT', '', {}, [config_element('buffer', 'tag', { 'flush_interval' => 1, 'compress' => buffer_type.to_s })]))
+    @i.start
+    @i.after_start
+
+    expected = FluentPluginOutputAsBufferedCompressTest.dummy_event_stream.map { |t, r| [t, r] }
+    packed = FluentPluginOutputAsBufferedCompressTest.dummy_event_stream.to_compressed_msgpack_stream(type: event_type)
+    compressed_data = nil
+    @i.register(:write) { |c| compressed_data = c.read(compressed: buffer_type) }
+
+    # in_forward passes on such an event stream with `skip_invalid_event false`
+    @i.emit_events('tag', Fluent::CompressedMessagePackEventStream.new(packed, nil, expected.size, compress: event_type))
+    @i.enqueue_thread_wait
+    @i.flush_thread_wakeup
+    waiting(4) { Thread.pass until compressed_data }
+
+    assert_equal expected, Fluent::MessagePackEventStream.new(decompress(compressed_data, type: buffer_type)).map { |t, r| [t, r] }
+  end
+
+  data(
     handle_simple_stream: config_element('buffer', '', { 'flush_interval' => 1, 'compress' => 'gzip' }),
     handle_stream_with_custom_format:  config_element('buffer', 'tag', { 'flush_interval' => 1, 'compress' => 'gzip' }),
     handle_simple_stream_and_file_chunk: config_element('buffer', '', { '@type' => 'file', 'path' => File.join(TMP_DIR,'test.*.log'), 'flush_interval' => 1, 'compress' => 'gzip' }),
