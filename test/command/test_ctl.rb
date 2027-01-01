@@ -74,6 +74,20 @@ class TestFluentdCtl < ::Test::Unit::TestCase
     assert_include(out, message)
   end
 
+  data("unknown option" => ["--foo", "Error: invalid option: --foo"],
+       "negative PID" => ["-1", "Error: invalid option: -1"])
+  def test_invalid_option(data)
+    argument, message = data
+    out = capture_stdout do
+      e = assert_raise(SystemExit) do
+        Fluent::Ctl.new(["shutdown", argument])
+      end
+      assert_equal(1, e.status)
+    end
+    assert_include(out, "Usage:")
+    assert_include(out, message)
+  end
+
   def test_pid_with_trailing_newline
     omit "Windows accepts a service name instead of a PID" if Fluent.windows?
 

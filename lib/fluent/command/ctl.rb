@@ -178,6 +178,8 @@ module Fluent
         usage("PID isn't specified!") if @pid_or_svcname.nil? || @pid_or_svcname.empty?
         usage("Invalid PID: #{@pid_or_svcname}") unless /\A[1-9][0-9]*\n?\z/.match?(@pid_or_svcname)
       end
+    rescue OptionParser::ParseError => e
+      usage(e.message)
     end
   end
 end
