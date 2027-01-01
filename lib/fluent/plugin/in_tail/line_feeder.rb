@@ -221,7 +221,8 @@ module Fluent::Plugin
           lb ||= ''
           lines.each do |line|
             lb << line
-            parsed = parse_or_warn(lb, tail_watcher) { |time, record|
+            # The convert handler parses the text without the newline, so check the same text here.
+            parsed = parse_or_warn(lb, tail_watcher, chomp: true) { |time, record|
               if time && record
                 @convert_handler.call(lb, es, tail_watcher)
                 lb = ''
@@ -246,9 +247,9 @@ module Fluent::Plugin
       end
 
       # Errors raised in the block, by emit or the convert handler, are raised as before.
-      def parse_or_warn(text, tail_watcher)
+      def parse_or_warn(text, tail_watcher, chomp: false)
         in_block = false
-        @parser.parse(text) { |time, record|
+        @parser.parse(chomp ? text.chomp : text) { |time, record|
           in_block = true
           yield time, record
           in_block = false

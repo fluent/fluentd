@@ -2,6 +2,7 @@ require_relative '../../helper'
 
 require 'timecop'
 require 'fluent/plugin/in_tail'
+require 'fluent/plugin/parser_multiline'
 require 'fluent/plugin/parser_none'
 
 class IntailLineFeederTest < Test::Unit::TestCase
@@ -260,6 +261,19 @@ class IntailLineFeederTest < Test::Unit::TestCase
 
       assert_equal([], @router.emits)
       assert_equal("s test1\n", file_feed.line_buffer)
+    end
+
+    data('ignorecase' => [{ 'ignorecase' => 'true' }, 'ERROR:'],
+         'no options' => [{}, 'error:'])
+    test 'waits for the next line when the value is only the trailing newline' do |(options, prefix)|
+      parser = Fluent::Plugin::MultilineParser.new
+      parser.configure(config_element('parse', '', { 'format1' => '/^error:\s*(?<msg>.+)$/' }.merge(options)))
+      line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: parser)
+      file_feed, tw = create_file_feed(line_feeder)
+
+      file_feed.feed_lines(["#{prefix}\n", "boom\n", "#{prefix} ok\n"], tw)
+
+      assert_equal([{ 'msg' => 'boom' }, { 'msg' => 'ok' }], emitted_records)
     end
   end
 
