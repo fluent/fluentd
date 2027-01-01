@@ -413,10 +413,8 @@ module Fluent::Plugin
 
       result = begin
         service_discovery_select_service(&send_to_node)
-      rescue *UNRECOVERABLE_ERRORS
-        raise
       rescue => error
-        raise if (failed_nodes.empty? && tried_standbys.empty?) || @heartbeat_type == :none
+        raise if (failed_nodes.empty? && tried_standbys.empty? && !error.is_a?(NoNodesAvailable)) || @heartbeat_type == :none
 
         begin
           @load_balancer.select_standby(failed_nodes, tried_standbys, &send_to_node)
@@ -429,6 +427,9 @@ module Fluent::Plugin
       # In ACK mode, the chunk is not acknowledged yet at this point, so the failed nodes stay available.
       if @require_ack_response
         failed_nodes.each do |node, (error, _generation)|
+          # This warning is also a fluent.warn event, so it would come back here.
+          next if tag == "fluent.warn"
+
           log.warn "failed to send a chunk to a forwarding server, sent it to another server", name: node.name, host: node.host, port: node.port, error: error
         end
       elsif @heartbeat_type != :none && !failed_nodes.empty?

@@ -2640,6 +2640,75 @@ EOL
       assert_equal ['reset_then_refused'], forwarded_tags(standby_sock)
     end
 
+    test 'promoted standby with a broken handshake falls back to the next healthy standby' do
+      servers = %w[p s1 s2].map { |name| <<~CONF }.join
+        <server>
+          name #{name}
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          standby #{name != 'p'}
+        </server>
+      CONF
+      create_custom_driver(servers)
+      node_p, node_s1, node_s2 = @instance.nodes
+      s2_socks = []
+      stub_node_socket(node_p) { reset_socket }
+      stub_node_socket(node_s1) { ok_socket }
+      stub(node_s1).ensure_established_connection { raise MessagePack::MalformedFormatError, 'invalid helo' }
+      stub_node_socket(node_s2) { ok_socket.tap { |s| s2_socks << s } }
+
+      @instance.write(data_chunk('first'))
+      assert_false node_p.available?
+      @instance.write(data_chunk('second'))
+
+      assert_equal ['first', 'second'], forwarded_tags(s2_socks)
+    end
+
+    test 'promoted standby that disables itself does not block the next standby' do
+      servers = %w[p s1 s2].map { |name| <<~CONF }.join
+        <server>
+          name #{name}
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          standby #{name != 'p'}
+        </server>
+      CONF
+      create_custom_driver(servers)
+      node_p, node_s1, node_s2 = @instance.nodes
+      s1_connections = 0
+      s2_socks = []
+      stub_node_socket(node_p) { reset_socket }
+      stub_node_socket(node_s1) { ok_socket }
+      stub(node_s1).ensure_established_connection do
+        s1_connections += 1
+        if s1_connections > 1
+          node_s1.disable!
+          raise Fluent::Plugin::ForwardOutput::ConnectionClosedError
+        end
+      end
+      stub_node_socket(node_s2) { ok_socket.tap { |s| s2_socks << s } }
+
+      @instance.write(data_chunk('first'))
+      assert_false node_p.available?
+      @instance.write(data_chunk('second'))
+      assert_false node_s1.available?
+      @instance.write(data_chunk('third'))
+
+      assert_equal ['second', 'third'], forwarded_tags(s2_socks)
+    end
+
+    test 'in ACK mode, a failed server is not logged for a chunk of fluent.warn events' do
+      create_standby_driver(conf: "require_ack_response true\nkeepalive true")
+      standby_sock = ok_socket
+      stub_node_socket(@primary) { reset_socket }
+      stub_node_socket(@standby) { standby_sock }
+
+      @instance.try_write(data_chunk('fluent.warn'))
+
+      assert_equal ['fluent.warn'], forwarded_tags(standby_sock)
+      assert_equal [], @d.logs.grep(/sent it to another server/)
+    end
+
     test 'in ACK mode with keepalive, primary write disconnect logs warning with server and error' do
       create_standby_driver(conf: "require_ack_response true\nkeepalive true\nrecover_wait 3s")
       standby_sock = ok_socket
