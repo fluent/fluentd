@@ -64,11 +64,19 @@ module Fluent
       end
 
       def parse(text)
-        parsed_json = @load_proc.call(text)
+        begin
+          parsed_json = @load_proc.call(text)
+        rescue @error_class, EncodingError # EncodingError is for oj 3.x or later
+          return yield nil, nil
+        end
 
         if parsed_json.is_a?(Hash)
           time = parse_time(parsed_json)
-          time, parsed_json = convert_values(time, parsed_json) if @execute_convert_values
+          begin
+            time, parsed_json = convert_values(time, parsed_json) if @execute_convert_values
+          rescue EncodingError # e.g. null_value_pattern can't be matched with the value
+            return yield nil, nil
+          end
           yield time, parsed_json
         elsif parsed_json.is_a?(Array)
           parsed_json.each do |record|
@@ -77,15 +85,16 @@ module Fluent
               next
             end
             time = parse_time(record)
-            time, record = convert_values(time, record) if @execute_convert_values
+            begin
+              time, record = convert_values(time, record) if @execute_convert_values
+            rescue EncodingError # e.g. null_value_pattern can't be matched with the value
+              return yield nil, nil
+            end
             yield time, record
           end
         else
           yield nil, nil
         end
-
-      rescue @error_class, EncodingError # EncodingError is for oj 3.x or later
-        yield nil, nil
       end
 
       def parser_type
@@ -94,28 +103,30 @@ module Fluent
 
       def parse_io(io, &block)
         parser = JSON::ResumableParser.new(**Fluent::DEFAULT_JSON_PARSE_OPTIONS)
-        begin
-          chunk = +"".b
-          while io.readpartial(@stream_buffer_size, chunk)
-            parser << chunk
-            while parser.parse
-              record = parser.value
-              begin
-                time = parse_time(record)
-              rescue ParserError => e
-                # Skip only this record so that the rest of the stream is still read.
-                log&.warn "invalid record found", error: e
-                next
-              end
-              # convert_values only accepts a Hash. Other JSON values are passed through as before.
-              time, record = convert_values(time, record) if @execute_convert_values && record.is_a?(Hash)
-              block.call(time, record)
+        chunk = +"".b
+        while true
+          begin
+            break unless io.readpartial(@stream_buffer_size, chunk)
+          rescue EOFError
+            unless parser.empty?
+              log&.warn "JSON stream ended in the middle of a document; " \
+                        "discarding incomplete data"
             end
+            break
           end
-        rescue EOFError
-          unless parser.empty?
-            log&.warn "JSON stream ended in the middle of a document; " \
-                      "discarding incomplete data"
+          parser << chunk
+          while parser.parse
+            record = parser.value
+            begin
+              time = parse_time(record)
+            rescue ParserError => e
+              # Skip only this record so that the rest of the stream is still read.
+              log&.warn "invalid record found", error: e
+              next
+            end
+            # convert_values only accepts a Hash. Other JSON values are passed through as before.
+            time, record = convert_values(time, record) if @execute_convert_values && record.is_a?(Hash)
+            block.call(time, record)
           end
         end
       end
