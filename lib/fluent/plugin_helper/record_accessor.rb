@@ -139,7 +139,7 @@ module Fluent
           key = key[start + 1..-1]
           in_bracket = true
 
-          until key.empty?
+          while in_bracket || !key.empty?
             if in_bracket
               if i = key.index(']')
                 index_value = key[0..i - 1]
@@ -151,8 +151,8 @@ module Fluent
                 raise Fluent::ConfigError, "'[' found but ']' not found. Invalid syntax: #{param}"
               end
             else
-              if i = key.index('[')
-                key = key[i + 1..-1]
+              if key.start_with?('[')
+                key = key[1..-1]
                 in_bracket = true
               else
                 raise Fluent::ConfigError, "found more characters after ']'. Invalid syntax: #{param}"
@@ -175,7 +175,7 @@ module Fluent
           param = param[1..-1]
           in_bracket = false
 
-          until param.empty?
+          while in_bracket || !param.empty?
             if in_bracket
               if param[0] == "'" || param[0] == '"'
                 # Keep treating "] inside a single-quoted key as literal text.
@@ -200,8 +200,10 @@ module Fluent
                 end
               end
             else
-              if i = param.index('[')
-                param = param[i + 1..-1]
+              # Accept "$['a'].['b']" as "$['a']['b']", like "$.a.[0]" in dot notation.
+              param = param.delete_prefix('.')
+              if param.start_with?('[')
+                param = param[1..-1]
                 in_bracket = true
               else
                 raise Fluent::ConfigError, "found more characters after ']'. Invalid syntax: #{orig_param}"
