@@ -207,7 +207,7 @@ module Fluent
         @flush_time_count_metrics = nil
         @slow_flush_count_metrics = nil
         @drop_oldest_chunk_count_metrics = nil
-        @retry_limit_cleared_chunk_count_metrics = nil
+        @drop_retry_limit_chunk_count_metrics = nil
         @enable_size_metrics = false
 
         # How to process events is decided here at once, but it will be decided in delayed way on #configure & #start
@@ -282,7 +282,7 @@ module Fluent
         @flush_time_count_metrics = metrics_create(namespace: "fluentd", subsystem: "output", name: "flush_time_count", help_text: "Count of flush time")
         @slow_flush_count_metrics = metrics_create(namespace: "fluentd", subsystem: "output", name: "slow_flush_count", help_text: "Count of slow flush occurred time(s)")
         @drop_oldest_chunk_count_metrics = metrics_create(namespace: "fluentd", subsystem: "output", name: "drop_oldest_chunk_count", help_text: "Number of count that old chunk were discarded with drop_oldest_chunk")
-        @retry_limit_cleared_chunk_count_metrics = metrics_create(namespace: "fluentd", subsystem: "output", name: "retry_limit_cleared_chunk_count", help_text: "Number of chunks cleared from the buffer queue after reaching the retry limit")
+        @drop_retry_limit_chunk_count_metrics = metrics_create(namespace: "fluentd", subsystem: "output", name: "drop_retry_limit_chunk_count", help_text: "Number of chunks discarded from the buffer queue at the retry limit, including evacuated chunks")
 
         if has_buffer_section
           unless implement?(:buffered) || implement?(:delayed_commit)
@@ -1502,12 +1502,7 @@ module Fluent
         params[:error] = error if error
         log.error msg, **params
         log.error_backtrace error.backtrace if error
-        cleared_chunk_count = @buffer.synchronize do
-          chunk_count = @buffer.queue.size
-          @buffer.clear_queue!
-          chunk_count
-        end
-        @retry_limit_cleared_chunk_count_metrics.add(cleared_chunk_count)
+        @buffer.clear_queue! { |count| @drop_retry_limit_chunk_count_metrics.add(count) }
         log.debug "buffer queue cleared"
         @retry = nil
       end
@@ -1749,7 +1744,7 @@ module Fluent
           'slow_flush_count' => @slow_flush_count_metrics.get,
           'flush_time_count' => @flush_time_count_metrics.get,
           'drop_oldest_chunk_count' => @drop_oldest_chunk_count_metrics.get,
-          'retry_limit_cleared_chunk_count' => @retry_limit_cleared_chunk_count_metrics.get,
+          'drop_retry_limit_chunk_count' => @drop_retry_limit_chunk_count_metrics.get,
         }
 
         if @buffer && @buffer.respond_to?(:statistics)
