@@ -57,7 +57,8 @@ class RecordAccessorHelperTest < Test::Unit::TestCase
     end
 
     data('dot' => '$.key1[0][1]',
-         'bracket' => "$['key1'][0][1]")
+         'bracket' => "$['key1'][0][1]",
+         'bracket w/ dots' => "$['key1'].[0].[1]")
     test "consecutive array indices" do |param|
       result = Fluent::PluginHelper::RecordAccessor::Accessor.parse_parameter(param)
       assert_equal ['key1', 0, 1], result

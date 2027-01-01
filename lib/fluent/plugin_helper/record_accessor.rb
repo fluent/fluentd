@@ -200,6 +200,8 @@ module Fluent
                 end
               end
             else
+              # Accept "$['a'].['b']" as "$['a']['b']", like "$.a.[0]" in dot notation.
+              param = param.delete_prefix('.')
               if param.start_with?('[')
                 param = param[1..-1]
                 in_bracket = true
