@@ -527,7 +527,7 @@ module Fluent
       time = Time.now
 
       if @format == :text
-        line = caller_line(type, time, 5, level)
+        line = caller_line(type, time, @depth_offset + 1, level)
         if @ignore_repeated_log_interval && ignore_repeated_log?(:last_repeated_stacktrace, time, backtrace)
           return
         elsif @suppress_repeated_stacktrace && suppress_stacktrace?(backtrace)
@@ -629,12 +629,13 @@ module Fluent
                        end
       log_msg = "#{format_time(time)} [#{LEVEL_TEXT[level]}]: #{worker_id_part}"
       if @debug_mode
-        line = caller(depth+1)[0]
-        if match = /^(.+?):(\d+)(?::in `(.*)')?/.match(line)
-          file = match[1].split('/')[-2,2].join('/')
-          line = match[2]
-          method = match[3]
-          return "#{log_msg}#{file}:#{line}:#{method}: "
+        location = caller_locations(depth + 2, 1)&.first
+        if location&.path
+          file = location.path.b.split('/').last(2).join('/')
+          source = "#{file}:#{location.lineno}:#{location.label.b}"
+          # A non-ASCII location cannot be joined with a message in another encoding.
+          source = source.dump[1..-2] unless source.ascii_only?
+          return "#{log_msg}#{source}: "
         end
       end
       return log_msg
