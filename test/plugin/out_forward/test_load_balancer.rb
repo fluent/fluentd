@@ -191,39 +191,44 @@ class LoadBalancerTest < Test::Unit::TestCase
       end
     end
 
-    test 'propagates unrecoverable errors from a standby immediately' do
+    test 'continues to remaining standby groups when a standby raises an unrecoverable error' do
       lb = Fluent::Plugin::ForwardOutput::LoadBalancer.new($log)
-      primary = flexmock('primary', :'standby?' => false, :'available?' => true, weight: 2)
+      primary = flexmock('primary', :'standby?' => false, :'available?' => true, weight: 1)
       s1 = flexmock('standby1', :'standby?' => true, :'available?' => true, weight: 1)
       s2 = flexmock('standby2', :'standby?' => true, :'available?' => true, weight: 1)
       lb.rebuild_weight_array([primary, s1, s2])
 
       visited = []
-      assert_raise(ArgumentError) do
-        lb.select_standby({primary => true}, {}) do |candidate|
-          visited << candidate
-          raise ArgumentError, 'local error'
-        end
+      result, node = lb.select_standby({primary => true}, {}) do |candidate|
+        visited << candidate
+        raise TypeError, 'broken handshake' if candidate == s1
+
+        :ok
       end
 
-      assert_equal 1, visited.size
+      assert_equal :ok, result
+      assert_equal s2, node
+      assert_true visited.include?(s1)
+      assert_true visited.include?(s2)
     end
 
-    test 'select_healthy_node propagates unrecoverable errors immediately' do
+    test 'select_healthy_node tries remaining nodes when one node raises an unrecoverable error' do
       lb = Fluent::Plugin::ForwardOutput::LoadBalancer.new($log)
       n1 = flexmock('n1', :'standby?' => false, :'available?' => true, weight: 1)
       n2 = flexmock('n2', :'standby?' => false, :'available?' => true, weight: 1)
       lb.rebuild_weight_array([n1, n2])
 
       visited = []
-      assert_raise(ArgumentError) do
-        lb.select_healthy_node do |candidate|
-          visited << candidate
-          raise ArgumentError, 'local error'
-        end
+      result, node = lb.select_healthy_node do |candidate|
+        visited << candidate
+        raise MessagePack::MalformedFormatError, 'broken handshake' if candidate == n1
+
+        :ok
       end
 
-      assert_equal 1, visited.size
+      assert_equal :ok, result
+      assert_equal n2, node
+      assert_true visited.include?(n2)
     end
   end
 end

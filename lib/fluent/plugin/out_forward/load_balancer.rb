@@ -25,20 +25,19 @@ module Fluent::Plugin
         @weight_array = []
         @rand_seed = Random.new.seed
         @rr = 0
+        @standby_rr = 0
         @mutex = Mutex.new
         @rebalance_mutex = Mutex.new
         @nodes = []
         @availability = {}
       end
 
-      def select_healthy_node(routes: nil)
+      def select_healthy_node(routes: nil, start: 0)
         error = nil
 
         # Don't care about the change of @weight_array's size while looping since
         # it's only used for determining the number of loops and it is not so important.
         wlen = (routes || @weight_array).size
-        # Standby retries walk their own route list even when another flush advances @rr.
-        start = @mutex.synchronize { @rr } if routes
         wlen.times do |index|
           node = if routes
                    routes[(start + index) % wlen]
@@ -57,8 +56,6 @@ module Fluent::Plugin
           begin
             ret = yield node
             return ret, node
-          rescue *Output::UNRECOVERABLE_ERRORS
-            raise
           rescue
             # for load balancing during detecting crashed servers
             error = $!  # use the latest error
@@ -91,17 +88,21 @@ module Fluent::Plugin
           [node, node.available? && !failed_nodes.key?(node) && !tried_standbys.key?(node)]
         end
         last_error = nil
+        # Use a dedicated cursor so primary attempts advancing @rr do not pin standby selection.
+        start = @mutex.synchronize do
+          cursor = @standby_rr
+          @standby_rr += 1
+          cursor
+        end
 
         loop do
           _, promoted = partition_routes(nodes, availability)
           break if promoted.empty?
 
           begin
-            return select_healthy_node(routes: weight_array_for(promoted), &block)
+            return select_healthy_node(routes: weight_array_for(promoted), start: start, &block)
           rescue NoNodesAvailable
             # A candidate may become unavailable before its send is attempted.
-          rescue *Output::UNRECOVERABLE_ERRORS
-            raise
           rescue => error
             last_error = error
           end

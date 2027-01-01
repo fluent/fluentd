@@ -396,7 +396,7 @@ module Fluent::Plugin
       tried_standbys = {}
       tag = chunk.metadata.tag
       send_to_node = lambda do |node|
-        failed_nodes.delete(node)
+        last_failure = failed_nodes.delete(node)
         tried_standbys[node] = true if node.standby?
         generation = node.write_generation
         node.send_data(tag, chunk, write_id: write_id)
@@ -405,6 +405,10 @@ module Fluent::Plugin
         # resets on reused keepalive sockets alone must not disable it.
         failed_nodes[node] = [error, generation] unless error.reused_connection
         raise
+      rescue Errno::ECONNREFUSED
+        # The server stopped listening after the write disconnect, so the disconnect still counts.
+        failed_nodes[node] = last_failure if last_failure
+        raise
       end
 
       result = begin
@@ -412,19 +416,24 @@ module Fluent::Plugin
       rescue *UNRECOVERABLE_ERRORS
         raise
       rescue => error
-        raise if failed_nodes.empty? || @heartbeat_type == :none
+        raise if (failed_nodes.empty? && tried_standbys.empty?) || @heartbeat_type == :none
 
         begin
           @load_balancer.select_standby(failed_nodes, tried_standbys, &send_to_node)
-        rescue NoNodesAvailable
+        rescue NoNodesAvailable, *UNRECOVERABLE_ERRORS
           raise error
         end
       end
 
       # Keep every route available for the next buffer retry until another node accepts the chunk.
-      # In ACK mode, premature detachment before the standby returns its ACK is intentionally
-      # isolated here pending maintainer confirmation of the desired ACK-mode semantics (#5681).
-      detach_failed_nodes(failed_nodes) unless failed_nodes.empty? || @require_ack_response || @heartbeat_type == :none
+      # In ACK mode, the chunk is not acknowledged yet at this point, so the failed nodes stay available.
+      if @require_ack_response
+        failed_nodes.each do |node, (error, _generation)|
+          log.warn "failed to send a chunk to a forwarding server, sent it to another server", name: node.name, host: node.host, port: node.port, error: error
+        end
+      elsif @heartbeat_type != :none && !failed_nodes.empty?
+        detach_failed_nodes(failed_nodes)
+      end
       result
     end
 
@@ -940,6 +949,8 @@ module Fluent::Plugin
           @write_generation += 1 unless detect
           if detect && !@available && @failure.sample_size > @sender.recover_sample_size
             @available = true
+            # A flush that failed before this recovery must not detach the node again.
+            @write_generation += 1
             @log.warn "recovered forwarding server", name: @name, host: @host, port: @port
             true
           end

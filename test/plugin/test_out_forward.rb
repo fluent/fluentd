@@ -2523,45 +2523,220 @@ EOL
       assert_equal ['via_standby'], forwarded_tags(standby_sock)
     end
 
-    test 'unrecoverable error on first regular node stops immediately without failover (O, P)' do
+    test 'regular server with broken handshake is skipped so healthy server B receives chunks' do
       servers = %[
         <server>
-          name o
+          name a
           host #{TARGET_HOST}
           port #{unused_port(protocol: :tcp)}
         </server>
+        <server>
+          name b
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+        </server>
+      ]
+      create_custom_driver(servers)
+      node_a = @instance.nodes.find { |n| n.name == 'a' }
+      node_b = @instance.nodes.find { |n| n.name == 'b' }
+      b_sock = ok_socket
+
+      stub_node_socket(node_a) { ok_socket }
+      stub(node_a).ensure_established_connection { raise MessagePack::MalformedFormatError, 'invalid helo' }
+      stub_node_socket(node_b) { b_sock }
+
+      force_route_order([node_a, node_b])
+      @instance.write(data_chunk('via_b'))
+
+      assert_equal ['via_b'], forwarded_tags(b_sock)
+      assert_true node_b.available?
+    end
+
+    test 'broken standby handshake after primary reset preserves retryable error for recovered primary' do
+      create_standby_driver(conf: 'recover_wait 3s')
+      primary_phase = :reset
+      recovered_sock = ok_socket
+      stub_node_socket(@primary) { primary_phase == :reset ? reset_socket : recovered_sock }
+      stub_node_socket(@standby) { ok_socket }
+      stub(@standby).ensure_established_connection { raise MessagePack::MalformedFormatError, 'invalid helo' }
+
+      assert_raise(Errno::ECONNRESET) do
+        @instance.write(data_chunk('retry_primary'))
+      end
+      assert_true @primary.available?
+
+      primary_phase = :recover
+      @instance.write(data_chunk('retry_primary'))
+      assert_equal ['retry_primary'], forwarded_tags(recovered_sock)
+    end
+
+    test 'promoted standby refusing connections falls back to next healthy standby without retrying it' do
+      servers = %[
         <server>
           name p
           host #{TARGET_HOST}
           port #{unused_port(protocol: :tcp)}
+          weight 60
         </server>
         <server>
-          name s
+          name s1
           host #{TARGET_HOST}
           port #{unused_port(protocol: :tcp)}
+          weight 60
+          standby true
+        </server>
+        <server>
+          name s2
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          weight 60
           standby true
         </server>
       ]
       create_custom_driver(servers)
-      node_o = @instance.nodes.find { |n| n.name == 'o' }
       node_p = @instance.nodes.find { |n| n.name == 'p' }
-      node_s = @instance.nodes.find { |n| n.name == 's' }
+      node_s1 = @instance.nodes.find { |n| n.name == 's1' }
+      node_s2 = @instance.nodes.find { |n| n.name == 's2' }
+
+      s1_attempts = 0
+      s2_sock_1 = ok_socket
+      s2_sock_2 = ok_socket
+      flush_num = 1
+      stub_node_socket(node_p) { reset_socket }
+      stub_node_socket(node_s1) { s1_attempts += 1; raise Errno::ECONNREFUSED }
+      stub_node_socket(node_s2) { flush_num == 1 ? s2_sock_1 : s2_sock_2 }
+
+      # Flush 1: P resets, S1 refuses, S2 accepts -> P is detached and routes promote only S1.
+      @instance.write(data_chunk('first'))
+      assert_false node_p.available?
+      assert_equal ['first'], forwarded_tags(s2_sock_1)
+
+      # Flush 2: S1 is in @weight_array (6 copies for weight 60) and refuses; S2 must take over
+      # without select_standby re-attempting S1.
+      lb = @instance.instance_variable_get(:@load_balancer)
+      s1_routes_count = lb.instance_variable_get(:@weight_array).count(node_s1)
+      assert_operator s1_routes_count, :>, 0
+      s1_attempts = 0
+      flush_num = 2
+
+      @instance.write(data_chunk('second'))
+      assert_equal s1_routes_count, s1_attempts
+      assert_equal ['second'], forwarded_tags(s2_sock_2)
+    end
+
+    test 'write disconnect followed by ECONNREFUSED on same node still fails over and detaches it' do
+      create_standby_driver(conf: 'recover_wait 3s')
       standby_sock = ok_socket
-      p_called = false
+      attempts = 0
+      stub_node_socket(@primary) do
+        attempts += 1
+        attempts == 1 ? reset_socket : raise(Errno::ECONNREFUSED)
+      end
+      stub_node_socket(@standby) { standby_sock }
 
-      stub_node_socket(node_o) { ok_socket }
-      stub(node_o).send_data_actual { raise ArgumentError, 'bad local chunk' }
-      stub_node_socket(node_p) { p_called = true; reset_socket }
-      stub_node_socket(node_s) { standby_sock }
+      @instance.write(data_chunk('reset_then_refused'))
 
-      force_route_order([node_o, node_p])
-      assert_raise(ArgumentError) do
-        @instance.write(data_chunk('local_err'))
+      assert_false @primary.available?
+      assert_equal ['reset_then_refused'], forwarded_tags(standby_sock)
+    end
+
+    test 'in ACK mode with keepalive, primary write disconnect logs warning with server and error' do
+      create_standby_driver(conf: "require_ack_response true\nkeepalive true\nrecover_wait 3s")
+      standby_sock = ok_socket
+      stub_node_socket(@primary) { reset_socket }
+      stub_node_socket(@standby) { standby_sock }
+
+      @instance.try_write(data_chunk('ack_warn'))
+
+      assert_equal ['ack_warn'], forwarded_tags(standby_sock)
+      assert_true @primary.available?
+      assert_true @d.logs.any? { |line|
+        line.include?('failed to send a chunk to a forwarding server, sent it to another server') &&
+          line.include?('name="primary"') &&
+          line.include?('Errno::ECONNRESET')
+      }
+    end
+
+    test 'slow flush finishing after recovery does not detach the recovered primary' do
+      create_standby_driver(conf: 'recover_wait 1s')
+      entered_slow_standby = Queue.new
+      release_slow_standby = Queue.new
+      standby_calls = 0
+      standby_mutex = Mutex.new
+      standby_sock_fast = ok_socket
+      standby_sock_slow = ok_socket
+
+      stub_node_socket(@primary) { reset_socket }
+      stub_node_socket(@standby) do
+        call_num = standby_mutex.synchronize { standby_calls += 1 }
+        if call_num == 1
+          entered_slow_standby << true
+          release_slow_standby.pop
+          standby_sock_slow
+        else
+          standby_sock_fast
+        end
       end
 
-      assert_false p_called
-      assert_true node_p.available?
-      assert_equal [], forwarded_tags(standby_sock)
+      slow_thread = Thread.new do
+        @instance.write(data_chunk('slow'))
+      end
+      entered_slow_standby.pop
+
+      # Fast flush fails on primary and detaches it via standby.
+      @instance.write(data_chunk('fast'))
+      assert_false @primary.available?
+
+      # Primary recovers via heartbeats while the slow flush is still in flight on standby.
+      stub(@primary).send_heartbeat { @primary.heartbeat(true) }
+      (@instance.recover_sample_size + 1).times { run_heartbeat_timer }
+      assert_true @primary.available?
+
+      # Slow flush finishes on standby and must not detach the recovered primary.
+      release_slow_standby << true
+      slow_thread.join(5)
+      assert_false slow_thread.alive?
+      assert_true @primary.available?
+    end
+
+    test 'fallback distributes chunks evenly across equal-weight standbys in ACK mode with keepalive' do
+      servers = %[
+        <server>
+          name primary
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          weight 120
+        </server>
+        <server>
+          name s1
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          weight 60
+          standby true
+        </server>
+        <server>
+          name s2
+          host #{TARGET_HOST}
+          port #{unused_port(protocol: :tcp)}
+          weight 60
+          standby true
+        </server>
+      ]
+      create_custom_driver(servers, conf: "require_ack_response true\nkeepalive true")
+      primary = @instance.nodes.find { |n| n.name == 'primary' }
+      s1 = @instance.nodes.find { |n| n.name == 's1' }
+      s2 = @instance.nodes.find { |n| n.name == 's2' }
+
+      s1_socks = []
+      s2_socks = []
+      stub_node_socket(primary) { reset_socket }
+      stub_node_socket(s1) { ok_socket.tap { |s| s1_socks << s } }
+      stub_node_socket(s2) { ok_socket.tap { |s| s2_socks << s } }
+
+      12.times { |i| @instance.try_write(data_chunk("chunk_#{i}")) }
+
+      assert_equal 6, forwarded_tags(s1_socks).size
+      assert_equal 6, forwarded_tags(s2_socks).size
     end
 
     test 'local chunk IO error (Errno::ENOENT) after a write disconnect does not disable primary' do
