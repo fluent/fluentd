@@ -59,7 +59,8 @@ module Fluent::Plugin
         raise Fluent::ConfigError, "<parse> section is required."
       end
       extract_config = conf.elements('extract').first
-      if extract_config&.has_key?('time_format')
+      # It can also be nil or :default, e.g. with "#{use_nil}"
+      if extract_config && extract_config['time_format'].is_a?(String)
         extract_config['time_type'] ||= 'string'
       end
       super
@@ -67,9 +68,12 @@ module Fluent::Plugin
       @source_hostname_key ||= @source_host_key if @source_host_key
       @message_length_limit = @body_size_limit if @body_size_limit
 
-      # The parser returns the current time by default for a record without time, which hides time_key of <extract>
-      parser_config['estimate_current_event'] ||= 'false' if @_extract_time_key
       @parser = parser_create(conf: parser_config)
+      # The parser returns the current time by default for a record without time, which hides time_key of <extract>.
+      # Do not set this in parser_config, because some parsers (e.g. multiline) also pass it to an inner parser.
+      if @_extract_time_key && !parser_config.has_key?('estimate_current_event') && @parser.respond_to?(:estimate_current_event=)
+        @parser.estimate_current_event = false
+      end
     end
 
     def multi_workers_ready?
@@ -109,6 +113,11 @@ module Fluent::Plugin
 
     # Returns nil when the time value is invalid. Rescue only here, because an emit error is not a time error.
     def extract_time(record, data)
+      # 'types' of <parse> may have converted the field already
+      if record[@_extract_time_key].is_a?(Fluent::EventTime)
+        return @_extract_keep_time_key ? record[@_extract_time_key] : record.delete(@_extract_time_key)
+      end
+
       extract_time_from_record(record) || Fluent::EventTime.now
     rescue Fluent::TimeParser::TimeParseError => e
       log.on_warn { log.warn "invalid time in message", error: loggable_message(e.message), data: loggable_message(data) }

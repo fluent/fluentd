@@ -280,6 +280,23 @@ class TcpInputTest < Test::Unit::TestCase
       end
     end
 
+    data("nil", "use_nil")
+    data("default", "use_default")
+    test 'do not change time_type when time_format has no value' do |value|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+        <extract>
+          time_key ts
+          time_format "\#{#{value}}"
+          utc true
+        </extract>
+      !)
+
+      assert_equal(:float, d.instance.extract_config.time_type)
+    end
+
     data("batch_emit", { tag_key: "" }, keep: true)
     data("single_emit", { tag_key: "tag_key tag" }, keep: true)
     test 'extract time from record field' do |data|
@@ -347,6 +364,46 @@ class TcpInputTest < Test::Unit::TestCase
 
       assert_equal([{"k" => "1"}, {"k" => "3"}], d.events.map { |_tag, _time, record| record })
       assert(d.logs.any? { |log| log.include?("[warn]: invalid time in message") })
+    end
+
+    test 'use the time made by types of <parse>' do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+          types ts:time:unixtime
+        </parse>
+        <extract>
+          #{data[:tag_key]}
+          time_key ts
+          time_type unixtime
+        </extract>
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) { |sock| sock.send(%Q({"k":"1","ts":1500000000}\n), 0) }
+      end
+
+      assert_equal([{"k" => "1"}], d.events.map { |_tag, _time, record| record })
+      assert_equal_event_time(Fluent::EventTime.new(1500000000), d.events[0][1])
+    end
+
+    test 'keep the fields of a line matched by multiline with unmatched_lines' do |data|
+      d = create_driver(base_config + %!
+        <parse>
+          @type multiline
+          format1 /^(?<ts>\\d+) (?<msg>.*)$/
+          unmatched_lines true
+        </parse>
+        <extract>
+          #{data[:tag_key]}
+          time_key ts
+          time_type unixtime
+        </extract>
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_tcp_socket('127.0.0.1', @port) { |sock| sock.send("1500000000 hello\n", 0) }
+      end
+
+      assert_equal([{"ts" => "1500000000", "msg" => "hello"}], d.events.map { |_tag, _time, record| record })
     end
   end
 

@@ -346,6 +346,61 @@ class UdpInputTest < Test::Unit::TestCase
       assert(d.logs.any? { |log| log.include?("[warn]: invalid time in message") && log.include?('\"k\":\"1\"') })
     end
 
+    test 'use the time made by types of <parse>' do
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+          types ts:time:unixtime
+        </parse>
+        <extract>
+          time_key ts
+          time_type unixtime
+        </extract>
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_udp_socket('127.0.0.1', @port) { |u| u.send('{"k":"1","ts":1500000000}', 0) }
+      end
+
+      assert_equal([{"k" => "1"}], d.events.map { |_tag, _time, record| record })
+      assert_equal_event_time(Fluent::EventTime.new(1500000000), d.events[0][1])
+    end
+
+    test 'keep the fields of a message matched by multiline with unmatched_lines' do
+      d = create_driver(base_config + %!
+        <parse>
+          @type multiline
+          format1 /^(?<ts>\\d+) (?<msg>.*)$/
+          unmatched_lines true
+        </parse>
+        <extract>
+          time_key ts
+          time_type unixtime
+        </extract>
+      !)
+      d.run(expect_records: 1, timeout: 10) do
+        create_udp_socket('127.0.0.1', @port) { |u| u.send("1500000000 hello", 0) }
+      end
+
+      assert_equal([{"ts" => "1500000000", "msg" => "hello"}], d.events.map { |_tag, _time, record| record })
+    end
+
+    data("nil", "use_nil")
+    data("default", "use_default")
+    test 'do not change time_type when time_format has no value' do |value|
+      d = create_driver(base_config + %!
+        <parse>
+          @type json
+        </parse>
+        <extract>
+          time_key ts
+          time_format "\#{#{value}}"
+          utc true
+        </extract>
+      !)
+
+      assert_equal(:float, d.instance.extract_config.time_type)
+    end
+
     test 'do not handle an emit error as an invalid time' do
       d = create_driver(base_config + %!
         <parse>
