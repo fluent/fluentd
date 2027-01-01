@@ -206,6 +206,59 @@ class FileOutputTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case 'buffer/output compression consistency' do
+    def mismatch_conf(out_compress, buf_compress, recompress: false)
+      %[
+        path #{TMP_DIR}/compress_consistency.%Y%m%d%H.log
+        compress #{out_compress}
+        recompress #{recompress}
+        <buffer time>
+          @type memory
+          compress #{buf_compress}
+          timekey 1h
+          timekey_use_utc true
+        </buffer>
+        <format>
+          @type single_value
+          message_key msg
+        </format>
+      ]
+    end
+
+    test 'rejects gzip output over a zstd buffer without symlink_path' do
+      assert_raise(Fluent::ConfigError) do
+        create_driver(mismatch_conf('gzip', 'zstd'))
+      end
+    end
+
+    test 'rejects zstd output over a gzip buffer without symlink_path' do
+      assert_raise(Fluent::ConfigError) do
+        create_driver(mismatch_conf('zstd', 'gzip'))
+      end
+    end
+
+    test 'accepts a matching buffer/output compression pair' do
+      assert_nothing_raised do
+        create_driver(mismatch_conf('gzip', 'gzip'))
+      end
+    end
+
+    test 'recompress true allows a differently-compressed buffer and writes a readable file' do
+      d = nil
+      assert_nothing_raised do
+        d = create_driver(mismatch_conf('gzip', 'zstd', recompress: true))
+      end
+      t = event_time("2016-10-03 23:58:09 UTC")
+      d.run(default_tag: 'test', flush: true, shutdown: true) do
+        d.feed(t, {"msg" => "recompress readable content"})
+      end
+      path = Dir.glob("#{TMP_DIR}/**/compress_consistency.*.gz").first
+      assert_not_nil path, "expected a .gz output file"
+      content = Zlib::GzipReader.new(StringIO.new(File.binread(path))).read
+      assert { content.include?("recompress readable content") }
+    end
+  end
+
   sub_test_case 'fully configured output' do
     setup do
       Timecop.freeze(Time.parse("2016-10-03 23:58:00 UTC"))
