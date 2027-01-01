@@ -39,6 +39,9 @@ module Fluent
           @escape_pattern = Regexp.compile(@quote_char * 2)
           @escape_quotes = @quote_char * 2
           @quote_byte = @quote_char.ord
+          # String#split treats ' ' as runs of whitespace. CSV needs each space
+          # to separate one field and tabs to remain part of the value.
+          @split_delimiter = @delimiter == ' ' ? / / : @delimiter
 
           m = method(:parse_fast)
           self.singleton_class.module_eval do
@@ -80,14 +83,14 @@ module Fluent
         return record if text.empty?
 
         # use while because while is now faster than each_with_index
-        columns = text.split(@delimiter, -1)
+        columns = text.split(@split_delimiter, -1)
         num_columns = columns.size
         # Only a line with an escaped quote needs the join below, so other lines take the
         # same path as before.
         has_escaped_quote = text.include?(@quote_char) && text.include?(@escape_quotes)
         i = 0
         j = 0
-        while j < num_columns
+        while j < num_columns && i < @key_num
           column = columns[j]
 
           # A quoted value with the delimiter inside it was split into several columns.
