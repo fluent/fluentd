@@ -497,7 +497,7 @@ module Fluent
         # 10.015 secs for 10_000_000 times call on MacBookAir
         nsec_s = time.nsec.to_s
         nsec_s = nsec_s.rjust(9, '0') if nsec_s.size < 9
-        "#{time.sec}.#{nsec_s}"
+        "#{time.to_i}.#{nsec_s}"
       else # integer (or float?)
         time.to_f.to_s
       end
