@@ -82,12 +82,14 @@ module Fluent
 
       def parse(text, &block)
         loop do
+          reported = false
           m =
             if @unmatched_lines
               @parser.call(text) do |time, record|
                 if time && record
                   yield(time, record)
                 else
+                  reported = true
                   yield(Fluent::EventTime.now, { 'unmatched_line' => text })
                 end
               end
@@ -102,7 +104,16 @@ module Fluent
             next_text = next_text[1..-1]
           end
 
-          return if next_text.empty? || next_text.bytesize >= text.bytesize
+          return if next_text.empty?
+          if next_text.bytesize >= m.string.bytesize
+            # The match consumed nothing, so matching again would never end.
+            if !@unmatched_lines
+              yield(nil, nil)
+            elsif !reported
+              yield(Fluent::EventTime.now, { 'unmatched_line' => next_text })
+            end
+            return
+          end
           text = next_text
         end
       end

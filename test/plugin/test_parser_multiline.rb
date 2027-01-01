@@ -17,7 +17,7 @@ class MultilineParserTest < ::Test::Unit::TestCase
       {'format100' => '/(?<msg>.*)/'},
       {'format1' => '/(?<msg>.*)/', 'format3' => '/(?<msg>.*)/'},
       {'format1' => '/(?<msg>.*)'},
-      {'format1' => '/'},
+      {'format1' => '/(?<msg>.*)/', 'format2' => '/'},
       {'format1' => '/(?<msg>.*)/', 'format_firstline' => '/'},
     ].each { |config|
       assert_raise(Fluent::ConfigError) {
@@ -159,14 +159,46 @@ EOS
     parser = create_parser('format1' => '/(?<a>a*)/')
     records = []
     parser.instance.parse("bbb") { |_, record| records << record }
-    assert_equal [{ 'a' => '' }], records
+    assert_equal [{ 'a' => '' }, nil], records
 
     records = []
     parser.instance.parse("aa\nbbb") { |_, record| records << record }
-    assert_equal [{ 'a' => 'aa' }, { 'a' => '' }], records
+    assert_equal [{ 'a' => 'aa' }, { 'a' => '' }, nil], records
 
     records = []
     parser.instance.parse("\naa") { |_, record| records << record }
     assert_equal [{ 'a' => '' }, { 'a' => 'aa' }], records
+  end
+
+  def test_parse_symbol
+    parser = create_parser('format1' => '/(?<a>[a-z])/')
+    records = []
+    parser.instance.parse(:ab) { |_, record| records << record }
+    assert_equal [{ 'a' => 'a' }, { 'a' => 'b' }], records
+  end
+
+  def test_parse_text_changed_in_block
+    parser = create_parser('format1' => '/(?<a>[a-z])/')
+    text = +"ab\n"
+    records = []
+    parser.instance.parse(text) { |_, record|
+      records << record
+      text.chomp!
+    }
+    assert_equal [{ 'a' => 'a' }, { 'a' => 'b' }], records
+  end
+
+  def test_parse_zero_length_match_with_unmatched_lines
+    parser = create_parser('format1' => '/(?<a>a*)/', 'unmatched_lines' => true)
+    records = []
+    parser.instance.parse("aa\nbbb\naa") { |_, record| records << record }
+    assert_equal [{ 'a' => 'aa' }, { 'a' => '' }, { 'unmatched_line' => "bbb\naa" }], records
+  end
+
+  def test_parse_zero_length_match_without_time
+    parser = create_parser('format1' => '/(?<a>a*)/', 'unmatched_lines' => true, 'estimate_current_event' => false)
+    records = []
+    parser.instance.parse("bbb") { |_, record| records << record }
+    assert_equal [{ 'unmatched_line' => 'bbb' }], records
   end
 end
