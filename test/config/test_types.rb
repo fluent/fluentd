@@ -138,7 +138,17 @@ class TestConfigTypes < ::Test::Unit::TestCase
          "plain" => [/regexp/, "/regexp/"],
          "zero width" => [/^$/, "/^$/"],
          "character classes" => [/[a-z]/, "/[a-z]/"],
-         "meta charactersx" => [/.+.*?\d\w\s\S/, '/.+.*?\d\w\s\S/'])
+         "meta charactersx" => [/.+.*?\d\w\s\S/, '/.+.*?\d\w\s\S/'],
+         "empty with ignorecase" => [//i, "//i"],
+         "ignorecase" => [/regexp/i, "/regexp/i"],
+         "multiline" => [/regexp/m, "/regexp/m"],
+         "ignorecase and multiline" => [/regexp/im, "/regexp/im"],
+         "multiline and ignorecase" => [/regexp/mi, "/regexp/mi"],
+         "escaped slash with option" => [Regexp.compile('a\/b', Regexp::IGNORECASE), '/a\/b/i'],
+         "internal slash" => [%r{foo/bar}, "/foo/bar/"],
+         "internal slash with option" => [%r{foo/bar}i, "/foo/bar/i"],
+         "trailing newline" => [/regexp/, "/regexp/\n"],
+         "option with trailing newline" => [/regexp/i, "/regexp/i\n"])
     test 'normal case' do |(expected, str)|
       assert_equal(expected, Config.regexp_value(str))
     end
@@ -147,13 +157,21 @@ class TestConfigTypes < ::Test::Unit::TestCase
          "plain" => [/regexp/, "regexp"],
          "zero width" => [/^$/, "^$"],
          "character classes" => [/[a-z]/, "[a-z]"],
-         "meta charactersx" => [/.+.*?\d\w\s\S/, '.+.*?\d\w\s\S'])
+         "meta charactersx" => [/.+.*?\d\w\s\S/, '.+.*?\d\w\s\S'],
+         "anchored path" => [/^\/foo$/, "^/foo$"])
     test 'w/o slashes' do |(expected, str)|
       assert_equal(expected, Config.regexp_value(str))
     end
 
-    data("missing right slash" => "/regexp",
-         "too many options" => "/regexp/imx",)
+    data("single slash" => "/",
+         "unclosed 1-char" => "/a",
+         "unclosed 2-char" => "/ab",
+         "unclosed option-like i" => "/i",
+         "unclosed option-like m" => "/m",
+         "unclosed option-like im" => "/im",
+         "unclosed option-like mi" => "/mi",
+         "missing right slash" => "/regexp",
+         "too many options" => "/regexp/imx")
     test 'invalid regexp' do |(str)|
       assert_raise(Fluent::ConfigError.new("invalid regexp: missing right slash: #{str}")) do
         Config.regexp_value(str)
