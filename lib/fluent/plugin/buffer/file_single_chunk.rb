@@ -218,13 +218,14 @@ module Fluent
 
         def restore_size(chunk_format)
           count = 0
-          File.open(@path, 'rb') { |f|
+          open { |f| # the data may be compressed
             if chunk_format == :msgpack
               Fluent::MessagePackFactory.msgpack_unpacker(f).each { |d| count += 1 }
             else
               f.each_line { |l| count += 1 }
             end
           }
+        ensure
           @size = count
         end
 

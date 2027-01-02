@@ -735,6 +735,152 @@ class FileBufferTest < Test::Unit::TestCase
     end
   end
 
+  sub_test_case 'compress is changed while chunks wait' do
+    include Fluent::Plugin::Compressable
+
+    setup do
+      @bufdir = File.expand_path('../../tmp/buffer_file', __FILE__)
+      FileUtils.rm_r @bufdir if File.exist?(@bufdir)
+      Fluent::Test.setup
+    end
+
+    teardown do
+      FileUtils.rm_rf @bufdir
+    end
+
+    def create_buffer(compress, klass = FluentPluginFileBufferTest::DummyOutputPlugin)
+      buffer = Fluent::Plugin::FileBuffer.new
+      buffer.owner = klass.new
+      buffer.configure(config_element('buffer', '', {'path' => File.join(@bufdir, 'testbuf.*.log'), 'compress' => compress.to_s}))
+      buffer
+    end
+
+    def close_buffer(buffer)
+      buffer.stop; buffer.before_shutdown; buffer.shutdown; buffer.after_shutdown; buffer.close; buffer.terminate
+    end
+
+    data(
+      'text to gzip' => [:text, :gzip],
+      'text to zstd' => [:text, :zstd],
+      'gzip to text' => [:gzip, :text],
+      'gzip to zstd' => [:gzip, :zstd],
+      'zstd to text' => [:zstd, :text],
+      'zstd to gzip' => [:zstd, :gzip],
+    )
+    test '#resume keeps the data of staged and queued chunks readable' do |(from, to)|
+      old = create_buffer(from)
+      old.start
+      old.write({metadata(tag: 'a') => ["old\n"]})
+      old.write({metadata(tag: 'b') => ["old\n"]}, enqueue: true)
+      close_buffer(old)
+
+      buffer = create_buffer(to)
+      buffer.start
+      buffer.write({metadata(tag: 'a') => ["new\n"]})
+
+      # New events must not be added to a chunk in another format.
+      assert_equal({'a' => "new\n"}, buffer.stage.to_h { |m, chunk| [m.tag, chunk.read] })
+      assert_equal ['a', 'b'], buffer.queue.map { |chunk| chunk.metadata.tag }.sort
+      buffer.queue.each do |chunk|
+        assert_equal "old\n", chunk.read
+        assert_equal "old\n", chunk.open(&:read)
+        # Output plugins ask for the current format of the buffer.
+        read = chunk.read(compressed: to)
+        size, opened = chunk.open(compressed: to) { |io| [io.size, io.read] }
+        written = StringIO.new
+        chunk.write_to(written, compressed: to)
+        assert_equal opened.bytesize, size
+        # Don't compare the compressed data. The gzip header has the current time.
+        [read, opened, written.string].each do |data|
+          assert_equal "old\n", to == :text ? data : decompress(data, type: to)
+        end
+      end
+    ensure
+      close_buffer(buffer)
+    end
+
+    test '#resume does not decompress a gzip payload written by a custom format' do
+      klass = Class.new(Fluent::Plugin::Output) do
+        def format(tag, time, record)
+          record['message']
+        end
+
+        def write(chunk)
+        end
+      end
+      payload = Zlib.gzip('message') + "\n"
+      old = create_buffer(:text, klass)
+      old.start
+      old.write({metadata(tag: 'a') => [payload]})
+      close_buffer(old)
+
+      buffer = create_buffer(:text, klass)
+      buffer.start
+      assert_equal [payload], buffer.stage.values.map(&:read)
+    ensure
+      close_buffer(buffer) if buffer
+    end
+
+    test '#resume works when a custom format has a private formatted_to_msgpack_binary' do
+      klass = Class.new(Fluent::Plugin::Output) do
+        def format(tag, time, record)
+          [time, record].to_msgpack
+        end
+
+        def write(chunk)
+        end
+
+        private
+
+        def formatted_to_msgpack_binary
+          true
+        end
+      end
+      data = [0, {'message' => 'a'}].to_msgpack
+      old = create_buffer(:text, klass)
+      old.start
+      old.write({metadata(tag: 'a') => [data]})
+      close_buffer(old)
+
+      buffer = create_buffer(:text, klass)
+      buffer.start
+      assert_equal [data], buffer.stage.values.map(&:read)
+    ensure
+      close_buffer(buffer) if buffer
+    end
+
+    test '#resume takes data with a zstd skippable frame for zstd' do
+      old = create_buffer(:zstd)
+      old.start
+      old.write({metadata(tag: 'a') => ["message\n"]})
+      path = old.stage.values.first.path
+      close_buffer(old)
+      data = [0x184d2a50, 4].pack('V2') + 'info' + Zstd.compress("message\n")
+      File.binwrite(path, data)
+
+      buffer = create_buffer(:zstd)
+      buffer.start
+      assert_equal [data], buffer.stage.values.map { |chunk| chunk.read(compressed: :zstd) }
+    ensure
+      close_buffer(buffer) if buffer
+    end
+
+    test '#resume does not take a chunk filled with NUL for a text one' do
+      old = create_buffer(:gzip)
+      old.start
+      old.write({metadata(tag: 'a') => ["message\n"]})
+      path = old.stage.values.first.path
+      close_buffer(old)
+      File.binwrite(path, "\0" * File.size(path))
+
+      buffer = create_buffer(:gzip)
+      buffer.start
+      assert_raise(Zlib::GzipFile::Error) { (buffer.stage.values + buffer.queue).first.read }
+    ensure
+      close_buffer(buffer) if buffer
+    end
+  end
+
   sub_test_case 'there are some existing file chunks' do
     setup do
       @bufdir = File.expand_path('../../tmp/buffer_file', __FILE__)
