@@ -205,6 +205,28 @@ class ConnectionManager < Test::Unit::TestCase
           assert_equal(ri.state, :established)
         end
       end
+
+      test 'marks RequestInfo#reused false for fresh connections and true for pooled connections' do
+        cache = Fluent::Plugin::ForwardOutput::SocketCache.new(10, $log)
+        cm = Fluent::Plugin::ForwardOutput::ConnectionManager.new(
+          log: $log,
+          secure: false,
+          connection_factory: -> (_, _, _) { Object.new },
+          socket_cache: cache,
+        )
+
+        first_reused = nil
+        cm.connect(host: 'host', port: 1234, hostname: 'hostname', ack: nil) do |_sock, ri|
+          first_reused = ri.reused
+        end
+        second_reused = nil
+        cm.connect(host: 'host', port: 1234, hostname: 'hostname', ack: nil) do |_sock, ri|
+          second_reused = ri.reused
+        end
+
+        assert_false first_reused
+        assert_true second_reused
+      end
     end
   end
 
