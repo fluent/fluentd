@@ -2256,7 +2256,10 @@ EOL
     end
 
     test 'an ack timeout on the secondary does not start a new retry' do
-      primary_port = unused_port(protocol: :tcp)
+      # The server on this port starts after the retries fail. Until then, the OS may give a
+      # port in the ephemeral range to another socket, such as the secondary server below.
+      # So use a port outside that range.
+      primary_port = unused_port(protocol: :all)
       secondary_port = unused_port(protocol: :tcp)
       primary_received = []
       secondary_received = []
