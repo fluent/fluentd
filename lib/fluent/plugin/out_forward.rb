@@ -708,11 +708,13 @@ module Fluent::Plugin
 
         tag = tag.dup.force_encoding(Encoding::UTF_8)
 
-        write_with_timeout(sock, @sender.forward_header)      # array, size=3
-        write_with_timeout(sock, tag.to_msgpack)              # 1. tag: String (str)
+        # Nothing is written until the chunk is open: a chunk that cannot be read
+        # would otherwise leave the tag on the wire without the entries after it.
         chunk.open(compressed: @compress) do |chunk_io|
           entries = [0xdb, chunk_io.size].pack('CN')
-          write_with_timeout(sock, entries)                   # 2. entries: String (str32)
+          write_with_timeout(sock, @sender.forward_header)  # array, size=3
+          write_with_timeout(sock, tag.to_msgpack)          # 1. tag: String (str)
+          write_with_timeout(sock, entries)                 # 2. entries: String (str32)
           read_size = chunk_io.size.clamp(1, SEND_BUFFER_SIZE)
           buf = +''
           write_with_timeout(sock, buf) while chunk_io.read(read_size, buf) # writeRawBody(packed_es)
