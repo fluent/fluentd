@@ -231,11 +231,12 @@ module Fluent
     end
 
     NUMERIC_OFFSET = /\A(?:z|[+-]\d{2}(?::?\d{2}){0,2})\z/i
+    TIMEZONE_DIRECTIVE = /%(?:%|:{0,3}z|Z|\+)/
 
-    # Returns true if format has a UTC offset or a time zone name: %z, %:z, %::z, %:::z or %Z.
+    # Returns true if format has a UTC offset or a time zone name: %z, %:z, %::z, %:::z, %Z or %+.
     def self.format_with_timezone?(format)
-      # %% is matched too, so that the z of %%z is not taken as a directive
-      format.scan(/%(?:%|:{0,3}z|Z)/).any? { |directive| directive != '%%' }
+      # %% is matched too, so that the z of %%z or the + of %%+ is not taken as a directive
+      format.scan(TIMEZONE_DIRECTIVE).any? { |directive| directive != '%%' }
     end
 
     def initialize(format = nil, localtime = true, timezone = nil, infer_year: true)
@@ -286,7 +287,7 @@ module Fluent
                else ->(v){ Fluent::EventTime.parse(v) }
                end
 
-      if format_with_timezone && !format.match?(/%[zZ]/) && (timezone || !localtime)
+      if format_with_timezone && !format.scan(TIMEZONE_DIRECTIVE).intersect?(%w[%z %Z]) && (timezone || !localtime)
         @parse = with_numeric_offset(@parse, format, timezone)
       end
 
