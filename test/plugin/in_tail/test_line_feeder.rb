@@ -2,6 +2,7 @@ require_relative '../../helper'
 
 require 'timecop'
 require 'fluent/plugin/in_tail'
+require 'fluent/plugin/parser_multiline'
 require 'fluent/plugin/parser_none'
 
 class IntailLineFeederTest < Test::Unit::TestCase
@@ -260,6 +261,49 @@ class IntailLineFeederTest < Test::Unit::TestCase
 
       assert_equal([], @router.emits)
       assert_equal("s test1\n", file_feed.line_buffer)
+    end
+
+    data('ignorecase' => [{ 'ignorecase' => 'true' }, 'ERROR:'],
+         'no options' => [{}, 'error:'])
+    test 'waits for the next line when the value is only the trailing newline' do |(options, prefix)|
+      parser = Fluent::Plugin::MultilineParser.new
+      parser.configure(config_element('parse', '', { 'format1' => '/^error:\s*(?<msg>.+)$/' }.merge(options)))
+      line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: parser)
+      file_feed, tw = create_file_feed(line_feeder)
+
+      file_feed.feed_lines(["#{prefix}\n", "boom\n", "#{prefix} ok\n"], tw)
+
+      assert_equal([{ 'msg' => 'boom' }, { 'msg' => 'ok' }], emitted_records)
+    end
+
+    data('blank line' => ['/^(?<msg>.+)$/', ["foo\n", "\n", "bar\n"],
+                          [{ 'msg' => 'foo' }, { 'msg' => 'bar' }]],
+         'line without a value' => ['/^(?<level>\w+):\s(?<msg>.*)$/', ["info:\n", "error: x\n"],
+                                    [{ 'level' => 'error', 'msg' => 'x' }]],
+         'lines without a value and \A' => ['/\A(?<level>\w+):\s(?<msg>.*)$/', ["info:\n", "info:\n", "error: x\n", "info: y\n"],
+                                            [{ 'level' => 'error', 'msg' => 'x' }, { 'level' => 'info', 'msg' => 'y' }]],
+         'optional second line and \z' => ['/\A(?<level>\w+): (?<msg>\w+)(?:\n(?<detail>  .+))?\z/', ["error: x\n", "  at y\n", "error: z\n", "  at w\n"],
+                                           [{ 'level' => 'error', 'msg' => 'x', 'detail' => '  at y' }, { 'level' => 'error', 'msg' => 'z', 'detail' => '  at w' }]])
+    test 'keeps the events when a line matches only with or only without its newline' do |(format, lines, expected)|
+      parser = Fluent::Plugin::MultilineParser.new
+      parser.configure(config_element('parse', '', { 'format1' => format }))
+      line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: parser)
+      file_feed, tw = create_file_feed(line_feeder)
+
+      lines.each_slice(2) { |batch| file_feed.feed_lines(batch, tw) }
+
+      assert_equal(expected, emitted_records)
+    end
+
+    test 'continues after the joined lines have an invalid time' do
+      parser = Fluent::Plugin::MultilineParser.new
+      parser.configure(config_element('parse', '', { 'format1' => '/^(?<level>\w+):\s(?<time>\S+)?$/', 'time_format' => '%Y-%m-%d' }))
+      line_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: parser)
+      file_feed, tw = create_file_feed(line_feeder)
+
+      file_feed.feed_lines(["info:\n", "foo\n", "error: 2027-01-01\n"], tw)
+
+      assert_equal([{ 'level' => 'error' }], emitted_records)
     end
   end
 

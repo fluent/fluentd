@@ -219,12 +219,25 @@ module Fluent::Plugin
           }
         else
           lb ||= ''
+          # Whether the buffer matches only with its newline, so that it waits for the next line.
+          waiting = !lb.empty? && event?(lb)
           lines.each do |line|
+            if waiting && event?(line)
+              # The new line is an event by itself, so it is not the rest of the buffer.
+              @convert_handler.call(lb, es, tail_watcher)
+              lb = ''
+            end
+            waiting = false
             lb << line
             parsed = parse_or_warn(lb, tail_watcher) { |time, record|
               if time && record
-                @convert_handler.call(lb, es, tail_watcher)
-                lb = ''
+                # The convert handler parses the text without the newline.
+                if event?(lb.chomp)
+                  @convert_handler.call(lb, es, tail_watcher)
+                  lb = ''
+                else
+                  waiting = true
+                end
               end
             }
             lb = '' unless parsed
@@ -245,6 +258,14 @@ module Fluent::Plugin
         @parser.firstline?(copy.scrub)
       end
 
+      # Returns true for an error too, so that the normal parsing reports it.
+      def event?(text)
+        @parser.parse(text) { |time, record| return true if time && record }
+        false
+      rescue
+        true
+      end
+
       # Errors raised in the block, by emit or the convert handler, are raised as before.
       def parse_or_warn(text, tail_watcher)
         in_block = false
@@ -254,7 +275,7 @@ module Fluent::Plugin
           in_block = false
         }
         true
-      rescue ArgumentError, Encoding::CompatibilityError => e
+      rescue ArgumentError, Encoding::CompatibilityError, Parser::ParserError => e
         raise if in_block
         @log.warn('invalid line found') { { file: tail_watcher.path, line: loggable_message(text), error: loggable_message(e.to_s) } }
         @log.debug_backtrace(e.backtrace)
