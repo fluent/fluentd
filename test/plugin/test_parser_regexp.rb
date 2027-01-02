@@ -308,5 +308,17 @@ class RegexpParserTest < ::Test::Unit::TestCase
         assert_equal 1362020400, record['time']
       end
     end
+
+    def test_preserve_expression_options_with_deprecated_flags
+      d = create_driver('expression' => '/(?<msg>foo.bar)/i', 'multiline' => true)
+      d.instance.parse("FOO\nBAR") do |_time, record|
+        assert_equal({ 'msg' => "FOO\nBAR" }, record)
+      end
+
+      d = create_driver('expression' => '/(?<msg>foo.bar)/m', 'ignorecase' => true)
+      d.instance.parse("FOO\nBAR") do |_time, record|
+        assert_equal({ 'msg' => "FOO\nBAR" }, record)
+      end
+    end
   end
 end

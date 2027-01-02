@@ -34,7 +34,7 @@ module Fluent
         super
         # For compat layer
         if @ignorecase || @multiline
-          options = 0
+          options = @expression.options
           options |= Regexp::IGNORECASE if @ignorecase
           options |= Regexp::MULTILINE if @multiline
           @expression = Regexp.compile(@expression.source, options)
