@@ -376,6 +376,8 @@ module Fluent::Plugin
     # which inherits TailInput is done, so that the parameters set by that
     # plugin are used.
     def build_line_feeder
+      # A plugin overriding #build_line_feeder may replace LineFeeder#convert_line_to_event.
+      convert_overridden = WORKER_COMPATIBILITY.incompatible_hooks(self).intersect?(%i[convert_line_to_event build_line_feeder])
       LineFeeder.new(
         parser: @parser,
         router_provider: method(:router),
@@ -387,7 +389,7 @@ module Fluent::Plugin
         emit_unmatched_lines: @emit_unmatched_lines,
         multiline_mode: @multiline_mode,
         parse_handler: method(@multiline_mode ? :parse_multilines : :parse_singleline),
-        convert_handler: method(:convert_line_to_event),
+        convert_handler: convert_overridden ? method(:convert_line_to_event) : nil,
         flush_handler: method(:flush_buffer),
       )
     end

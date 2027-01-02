@@ -4,6 +4,7 @@ require 'fluent/plugin/in_tail'
 require 'fluent/file_wrapper'
 require 'flexmock/test_unit'
 require 'securerandom'
+require 'delegate'
 
 # TailInput subclasses used to verify compatibility with overridden line
 # processing methods.
@@ -134,6 +135,25 @@ module TailInputSubclasses
 
   class IncludedInput < RecordingInput
     include IncludedConvertLineToEvent
+  end
+
+  # A plugin which wraps the LineFeeder to change the line conversion.
+  class BuildLineFeederOverride < RecordingInput
+    class LineFeederWrapper < SimpleDelegator
+      def initialize(line_feeder, calls)
+        super(line_feeder)
+        @calls = calls
+      end
+
+      def convert_line_to_event(line, es, tail_watcher)
+        @calls << [:convert_line_to_event, line.dup]
+        super
+      end
+    end
+
+    def build_line_feeder
+      LineFeederWrapper.new(super, @calls)
+    end
   end
 
   class SetupWatcherOverride < RecordingInput
@@ -604,6 +624,44 @@ class TailInputCompatibilityTest < Test::Unit::TestCase
       end
       assert_equal([[:convert_line_to_event, 'foo']], plugin.calls)
       assert_equal([{ 'message' => 'foo' }], d.events.map { |e| e[2] })
+    end
+
+    def test_singleton_convert_line_to_event_override
+      d = create_subclass_driver(SINGLE_LINE_CONFIG, :RecordingInput)
+      plugin = d.instance
+      plugin.define_singleton_method(:convert_line_to_event) do |line, es, tail_watcher|
+        @calls << [:convert_line_to_event, line]
+        super(line, es, tail_watcher)
+      end
+      d.run do
+        plugin.receive_lines(['foo'], create_line_processing_watcher(plugin))
+      end
+      assert_equal([[:convert_line_to_event, 'foo']], plugin.calls)
+      assert_equal([{ 'message' => 'foo' }], d.events.map { |e| e[2] })
+    end
+
+    data('not overridden' => [:RecordingInput, false],
+         'another method is overridden' => [:ParseSinglelineOverrideWithSuper, false],
+         'overridden' => [:ConvertLineToEventOverride, true])
+    def test_convert_handler_is_passed_only_if_overridden(data)
+      klass, expected = data
+      d = create_subclass_driver(SINGLE_LINE_CONFIG, klass)
+      d.run do
+        line_feeder = d.instance.instance_variable_get(:@line_feeder)
+        assert_equal(expected, !line_feeder.instance_variable_get(:@convert_handler).nil?)
+      end
+    end
+
+    data('single-line' => [SINGLE_LINE_CONFIG, ["foo\n"], "foo\n"],
+         'multiline' => [PARSE_MULTILINE_CONFIG, ["s foo\n", "s bar\n"], "s foo\n"])
+    def test_build_line_feeder_override(data)
+      config, lines, converted = data
+      d = create_subclass_driver(config, :BuildLineFeederOverride)
+      plugin = d.instance
+      d.run do
+        plugin.receive_lines(lines, create_line_processing_watcher(plugin))
+        assert_equal([[:convert_line_to_event, converted]], plugin.calls)
+      end
     end
 
     def test_setup_watcher_override

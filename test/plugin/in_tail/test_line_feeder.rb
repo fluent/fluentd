@@ -968,7 +968,7 @@ class IntailLineFeederTest < Test::Unit::TestCase
       line_feeder = create_feeder(tag: 'tail')
 
       assert_equal(line_feeder.method(:parse_singleline), line_feeder.instance_variable_get(:@parse_handler))
-      assert_equal(line_feeder.method(:convert_line_to_event), line_feeder.instance_variable_get(:@convert_handler))
+      assert_nil(line_feeder.instance_variable_get(:@convert_handler))
       assert_equal(line_feeder.method(:flush_buffer), line_feeder.instance_variable_get(:@flush_handler))
 
       multiline_feeder = create_feeder(tag: 'tail', multiline_mode: true, parser: FirstlineParser.new)
