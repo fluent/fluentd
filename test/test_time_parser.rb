@@ -125,6 +125,23 @@ class TimeParserTest < ::Test::Unit::TestCase
       end
     end
 
+    def test_percent_plus_offset_has_priority_over_utc_and_timezone
+      value = 'Tue Dec 29 12:00:00 +0900 2026'
+      expected = event_time('2026-12-29 03:00:00 UTC')
+
+      with_timezone("UTC+03") do
+        assert_equal_event_time(expected, Fluent::TimeParser.new('%+', false).parse(value))
+        assert_equal_event_time(expected, Fluent::TimeParser.new('%+', false, '-07:00').parse(value))
+        assert_equal_event_time(expected, Fluent::TimeParser.new('%+', false, 'Europe/Zurich').parse(value))
+        assert_equal_event_time(expected, Fluent::TimeParser.new('%+', true).parse(value))
+        assert_equal_event_time(event_time('2026-12-29 12:00:00 UTC'), Fluent::TimeParser.new('%+', false, '-07:00').parse('Tue Dec 29 12:00:00 Z 2026'))
+
+        named = 'Tue Dec 29 12:00:00 JST 2026'
+        assert_equal_event_time(event_time('2026-12-29 12:00:00 UTC'), Fluent::TimeParser.new('%+', false).parse(named))
+        assert_equal_event_time(expected, Fluent::TimeParser.new('%+', false, 'Asia/Tokyo').parse(named))
+      end
+    end
+
     data('%%z' => ['%%z', '%z'], '%%:z' => ['%%:z', '%:z'], '%%Z' => ['%%Z', '%Z'])
     def test_escaped_percent_is_not_an_offset(data)
       directive, literal = data

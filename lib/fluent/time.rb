@@ -232,10 +232,10 @@ module Fluent
 
     NUMERIC_OFFSET = /\A(?:z|[+-]\d{2}(?::?\d{2}){0,2})\z/i
 
-    # Returns true if format has a UTC offset or a time zone name: %z, %:z, %::z, %:::z or %Z.
+    # Returns true if format has a UTC offset or a time zone name: %z, %:z, %::z, %:::z, %Z or %+.
     def self.format_with_timezone?(format)
-      # %% is matched too, so that the z of %%z is not taken as a directive
-      format.scan(/%(?:%|:{0,3}z|Z)/).any? { |directive| directive != '%%' }
+      # %% is matched too, so that the z of %%z or the + of %%+ is not taken as a directive
+      format.scan(/%(?:%|:{0,3}z|Z|\+)/).any? { |directive| directive != '%%' }
     end
 
     def initialize(format = nil, localtime = true, timezone = nil, infer_year: true)
