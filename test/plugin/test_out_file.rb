@@ -616,6 +616,42 @@ class FileOutputTest < Test::Unit::TestCase
     check_result(File.join(TMP_DIR, filename), before.formatted.first)
   end
 
+  data('gzip over a text buffer' => ['gzip', 'text'],
+       'gzip over a gzip buffer' => ['gzip', 'gzip'],
+       'gzip over a zstd buffer' => ['gzip', 'zstd'],
+       'zstd over a text buffer' => ['zstd', 'text'],
+       'zstd over a gzip buffer' => ['zstd', 'gzip'])
+  test 'writes a compressed file as secondary' do |(out_compress, buf_compress)|
+    primary = Class.new(Fluent::Plugin::Output) do
+      def format(tag, time, record)
+        "#{record['msg']}\n"
+      end
+
+      def write(chunk)
+        raise Fluent::UnrecoverableError, 'primary write failed'
+      end
+    end
+    d = Fluent::Test::Driver::Output.new(primary).configure(%[
+      <buffer>
+        @type memory
+        compress #{buf_compress}
+        disable_chunk_backup true
+      </buffer>
+      <secondary>
+        @type file
+        path #{TMP_DIR}/secondary
+        compress #{out_compress}
+      </secondary>
+    ])
+    d.run(default_tag: 'test') do
+      d.feed(event_time('2011-01-02 13:14:15 UTC'), {'msg' => 'hello'})
+    end
+
+    paths = Dir.glob("#{TMP_DIR}/secondary*")
+    assert_equal 1, paths.size
+    check_zipped_result(paths.first, "hello\n", type: out_compress.to_sym)
+  end
+
   test 'path with index number' do
     time = event_time("2011-01-02 13:14:15 UTC")
     formatted_lines = %[2011-01-02T13:14:15Z\ttest\t{"a":1}#{@default_newline}] + %[2011-01-02T13:14:15Z\ttest\t{"a":2}#{@default_newline}]
