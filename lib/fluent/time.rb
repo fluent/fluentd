@@ -263,6 +263,11 @@ module Fluent
 
       strptime = format && (Strptime.new(format) rescue nil)
 
+      # Without an offset, the text is read in the process time zone, whose clock can skip that time.
+      # A format without a year still needs it, because the missing parts come from the current time.
+      read_as_utc = strptime && utc_offset && format.match?(/%[Yy]/)
+      strptime = Strptime.new("%z|#{format}") if read_as_utc
+
       @parse = case
                when format_with_timezone && strptime then ->(v){ Fluent::EventTime.from_time(strptime.exec(v)) }
                when format_with_timezone             then ->(v){ Fluent::EventTime.from_time(Time.strptime(v, format)) }
@@ -279,9 +284,9 @@ module Fluent
                  if utc_offset.nil?
                    ->(v){ t = Time.strptime(v, format); Fluent::EventTime.new(t.to_i, t.nsec) }
                  elsif utc_offset.respond_to?(:call)
-                   ->(v){ t = Time.strptime(v, format); sec = t.to_i + t.utc_offset; Fluent::EventTime.new(sec - utc_offset.call(sec), t.nsec) }
+                   ->(v){ t = strptime_as_utc(v, format); sec = t.to_i + t.utc_offset; Fluent::EventTime.new(sec - utc_offset.call(sec), t.nsec) }
                  else
-                   ->(v){ t = Time.strptime(v, format); Fluent::EventTime.new(t.to_i + t.utc_offset - utc_offset, t.nsec) }
+                   ->(v){ t = strptime_as_utc(v, format); Fluent::EventTime.new(t.to_i + t.utc_offset - utc_offset, t.nsec) }
                  end
                else ->(v){ Fluent::EventTime.parse(v) }
                end
@@ -290,10 +295,24 @@ module Fluent
         @parse = with_numeric_offset(@parse, format, timezone)
       end
 
+      if read_as_utc
+        parse = @parse
+        @parse = ->(v){ parse.call("+0000|#{v}") }
+      end
+
       if infer_year && format && self.class.yearless_format?(format)
         @parse = with_inferred_year(@parse, TimeParser.new("%Y #{format}", localtime, timezone))
       end
     end
+
+    # Time.strptime reads a text without an offset in the process time zone, whose clock can skip that time.
+    def strptime_as_utc(text, format)
+      date = Date._strptime(text, format)
+      return Time.strptime(text, format) unless date && date[:year] && date[:mon] && date[:mday] && !date[:seconds]
+
+      Time.utc(date[:year], date[:mon], date[:mday], date[:hour], date[:min], date[:sec], (date[:sec_fraction] || 0) * 1_000_000)
+    end
+    private :strptime_as_utc
 
     # Takes the latest year that does not put the time in the future. The current year,
     # which parse uses, is wrong for a time in December that is parsed in January.
@@ -325,7 +344,7 @@ module Fluent
       ->(v){
         next parse.call(v) if NUMERIC_OFFSET.match?(Date._strptime(v, format)&.fetch(:zone, nil))
 
-        t = Time.strptime(v, format)
+        t = strptime_as_utc(v, format)
         sec = t.to_i + t.utc_offset
         offset = zone_offset.respond_to?(:call) ? zone_offset.call(sec) : zone_offset
         Fluent::EventTime.new(sec - offset, t.nsec)
