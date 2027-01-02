@@ -139,6 +139,12 @@ module Fluent
           j += 1
           i += 1
         end
+        # A line with fewer columns than keys still fills every key, so the
+        # missing trailing ones are nil like the normal engine produces.
+        while i < @key_num
+          record[@keys[i]] = nil
+          i += 1
+        end
         record
       end
 
