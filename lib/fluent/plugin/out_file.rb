@@ -209,10 +209,11 @@ module Fluent::Plugin
           @buffer.symlink_path = @symlink_path
           @buffer.output_plugin_for_symlink = self
         end
+      end
 
-        if @compress != :text && @buffer.compress != :text && @buffer.compress != @compress_method
-          raise Fluent::ConfigError, "You cannot specify different compression formats for Buffer (Buffer: #{@buffer.compress}, Self: #{@compress})"
-        end
+      if @compress != :text && !@recompress && !@as_secondary &&
+          @buffer.compress != :text && @buffer.compress != @compress_method
+        raise Fluent::ConfigError, "You cannot specify different compression formats for Buffer (Buffer: #{@buffer.compress}, Self: #{@compress}). Set `recompress true`, and keep `compress` of the buffer while chunks are waiting"
       end
 
       @dir_perm = system_config.dir_permission || Fluent::DEFAULT_DIR_PERMISSION
