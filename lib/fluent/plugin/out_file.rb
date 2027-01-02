@@ -237,7 +237,7 @@ module Fluent::Plugin
                 when @compress_method.nil?
                   method(:write_without_compression)
                 when @compress_method != :text
-                  if @buffer.compress == :text || @recompress
+                  if @as_secondary || @buffer.compress == :text || @recompress # a secondary has no @buffer
                     method(:write_with_compression).curry.call(@compress_method)
                   else
                     method(:write_from_compressed_chunk).curry.call(@compress_method)
