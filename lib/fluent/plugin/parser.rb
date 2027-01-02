@@ -213,7 +213,7 @@ module Fluent
 
         record.each_key do |key|
           value = record[key]
-          next unless value # nil/null value is always left as-is.
+          next if value.nil? # nil/null value is always left as-is.
 
           if value.is_a?(String) && string_like_null(value)
             record[key] = nil
@@ -260,7 +260,7 @@ module Fluent
           end
 
           conv = case type
-                 when 'string' then ->(v){ v.to_s }
+                 when 'string' then ->(v){ +v.to_s }
                  when 'integer' then ->(v){ v.to_i rescue v.to_s.to_i }
                  when 'float' then ->(v){ v.to_f rescue v.to_s.to_f }
                  when 'bool'
