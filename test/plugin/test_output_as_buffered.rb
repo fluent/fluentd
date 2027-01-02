@@ -1184,6 +1184,39 @@ class BufferedOutputTest < Test::Unit::TestCase
         waiting(5){ sleep 0.1 until @i.write_count == 1 }
       end
     end
+
+    data(
+      '23 hours' => ['2023-03-12 00:30:00 -0500', '2023-03-13 00:00:08 -0400', '2023-03-13 00:00:12 -0400'],
+      '25 hours' => ['2023-11-05 00:30:00 -0400', '2023-11-06 00:00:08 -0500', '2023-11-06 00:00:12 -0500'],
+    )
+    test 'writes events after the end of a day with a daylight saving time change' do |(time, before_flush, after_flush)|
+      hash = {
+        'timekey_zone' => 'America/New_York',
+        'timekey' => 86400,
+        'timekey_wait' => 10,
+        'flush_thread_count' => 1,
+        'flush_thread_burst_interval' => 0.01,
+      }
+
+      with_timezone('UTC') do
+        Timecop.freeze(Time.parse(time))
+        @i = create_output(:buffered)
+        @i.configure(config_element('ROOT', '', {}, [config_element('buffer', 'time', hash)]))
+        @i.start
+        @i.after_start
+        @i.thread_wait_until_start
+        @i.interrupt_flushes
+        @i.emit_events("test.tag", Fluent::ArrayEventStream.new([[event_time(time), {"message" => "foobar"}]]))
+        @i.enqueue_thread_wait
+
+        Timecop.freeze(Time.parse(before_flush))
+        @i.enqueue_thread_wait
+        assert_equal(1, @i.buffer.stage.size)
+
+        Timecop.freeze(Time.parse(after_flush))
+        waiting(5){ sleep 0.1 until @i.write_count == 1 }
+      end
+    end
   end
 
   sub_test_case 'buffered output feature with tag key' do

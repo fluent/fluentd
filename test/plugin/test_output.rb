@@ -966,6 +966,30 @@ class OutputTest < Test::Unit::TestCase
       assert_equal [timekey1, timekey2], [own_timekey, other_timekey]
     end
 
+    data(
+      'before the clock moves forward' => ['America/New_York', '1d', '2023-03-12 00:30:00 -0500', '2023-03-12 00:00:00 -0500'],
+      'after the clock moves forward' => ['America/New_York', '1d', '2023-03-12 23:30:00 -0400', '2023-03-12 00:00:00 -0500'],
+      'before the clock moves back' => ['America/New_York', '1d', '2023-11-05 00:30:00 -0400', '2023-11-05 00:00:00 -0400'],
+      'after the clock moves back' => ['America/New_York', '1d', '2023-11-05 23:30:00 -0500', '2023-11-05 00:00:00 -0400'],
+      'first of the repeated hours' => ['America/New_York', '1h', '2023-11-05 01:30:00 -0400', '2023-11-05 01:00:00 -0400'],
+      'second of the repeated hours' => ['America/New_York', '1h', '2023-11-05 01:30:00 -0500', '2023-11-05 01:00:00 -0500'],
+      'midnight is skipped' => ['America/Havana', '1d', '2023-03-12 08:00:00 -0400', '2023-03-12 01:00:00 -0400'],
+      'midnight is repeated' => ['America/Havana', '1d', '2023-11-05 08:00:00 -0500', '2023-11-05 00:00:00 -0400'],
+      'the clock changes twice in a range' => ['America/Havana', '275d', '2021-11-09 17:00:00 -0500', '2021-03-14 01:00:00 -0400'],
+      'part of an hour is skipped' => ['Pacific/Chatham', '1h', '2023-09-24 03:50:00 +1345', '2023-09-24 03:45:00 +1345'],
+      'part of an hour is repeated' => ['Pacific/Chatham', '1h', '2023-04-02 02:50:00 +1245', '2023-04-02 02:45:00 +1245'],
+      'the zone has no clock changes' => ['Etc/UTC', '1d', '2023-03-12 08:00:00 +0000', '2023-03-12 00:00:00 +0000'],
+    )
+    test '#calculate_timekey returns the start of the local time range around daylight saving time changes' do |(zone, timekey, time, expected)|
+      ['UTC', 'UTC-9', 'UTC+5'].each do |process_zone|
+        with_timezone(process_zone) do
+          i = create_output(:buffered)
+          i.configure(config_element('ROOT', '', {}, [config_element('buffer', 'time', {'timekey' => timekey, 'timekey_zone' => zone})]))
+          assert_equal event_time(expected).to_i, i.calculate_timekey(event_time(time)), "process time zone: #{process_zone}"
+        end
+      end
+    end
+
     test '#emit calls #process via #emit_sync for non-buffered output' do
       i = create_output(:sync)
       process_called = false
