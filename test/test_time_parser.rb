@@ -139,6 +139,8 @@ class TimeParserTest < ::Test::Unit::TestCase
         named = 'Tue Dec 29 12:00:00 JST 2026'
         assert_equal_event_time(event_time('2026-12-29 12:00:00 UTC'), Fluent::TimeParser.new('%+', false).parse(named))
         assert_equal_event_time(expected, Fluent::TimeParser.new('%+', false, 'Asia/Tokyo').parse(named))
+        assert_equal_event_time(event_time('2026-12-29 04:00:00 UTC'), Fluent::TimeParser.new('%+ %%Z', false, 'Asia/Shanghai').parse('Tue Dec 29 12:00:00 CST 2026 %Z'))
+        assert_equal_event_time(event_time('2026-12-29 04:00:00 UTC'), Fluent::TimeParser.new('%+ %%z', false, 'Asia/Shanghai').parse('Tue Dec 29 12:00:00 CST 2026 %z'))
       end
     end
 
