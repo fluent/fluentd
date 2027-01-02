@@ -174,5 +174,20 @@ module Fluent
         }
       end
     end
+
+    # Like utc_offset, but the Proc for a region takes a local time, as the seconds
+    # that the same date and time has in UTC.
+    def self.local_utc_offset(timezone)
+      return utc_offset(timezone) unless NAME_PATTERN === timezone
+
+      tz = TZInfo::Timezone.get(timezone)
+      ->(local_sec) {
+        local_time = Time.at(local_sec).utc
+        # As Time.local does, use the later one of a time that occurs twice,
+        # and the offset before the change for a time that the clock skipped.
+        period = tz.periods_for_local(local_time).last || tz.period_for_utc(local_time - 24 * 60 * 60)
+        period.utc_total_offset
+      }
+    end
   end
 end
