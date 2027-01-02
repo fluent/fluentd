@@ -799,6 +799,56 @@ class LogTest < Test::Unit::TestCase
     log.trace "trace log"
   end
 
+  data(
+    'binary string with UTF-8 bytes' => [['msg', { k: "caf\xC3\xA9".b }], { 'k' => 'café' }],
+    'invalid UTF-8' => [['msg', { k: "a\xFFb" }], { 'k' => "a\uFFFDb" }],
+    'nested values and keys' => [['msg', { k: [{ "k\xFF".b => "\xFF".b }] }], { 'k' => [{ "k\uFFFD" => "\uFFFD" }] }],
+    'exception' => [['msg', { error: RuntimeError.new("a\xFFb".b) }], { 'error' => "#<RuntimeError: a\uFFFDb>" }],
+    'message' => [["a\xFFb".b], { 'message' => "a\uFFFDb" }],
+  )
+  def test_event_has_only_valid_utf8_strings((args, expected))
+    log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
+    log.enable_event(true)
+    records = []
+    stub(log.instance_variable_get(:@engine)).push_log_event { |_tag, _time, record| records << record }
+
+    log.warn(*args)
+
+    assert_equal(1, records.size)
+    assert_equal(expected, records.first.slice(*expected.keys))
+    assert_nothing_raised { JSON.generate(records.first) }
+  end
+
+  data(
+    'too deep nesting' => [150.times.inject("\xFF") { |value, _| [value] }],
+    'encoding without a converter' => "+AOk-\xFF".dup.force_encoding(Encoding::UTF_7),
+  )
+  def test_log_is_written_when_event_conversion_fails(value)
+    log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
+    log.enable_event(true)
+    records = []
+    stub(log.instance_variable_get(:@engine)).push_log_event { |_tag, _time, record| records << record }
+
+    log.warn 'msg', k: value
+
+    assert_equal(1, log.out.logs.size)
+    assert_equal([value], records.map { |record| record['k'] })
+  end
+
+  data(
+    'binary string with UTF-8 bytes' => ["caf\xC3\xA9".b, 'café'],
+    'invalid UTF-8' => ["a\xFFb", "a\uFFFDb"],
+  )
+  def test_json_format_writes_message_that_json_rejects((message, expected))
+    log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
+    log.format = :json
+
+    log.warn(message)
+    log.warn_backtrace([message])
+
+    assert_equal([expected, expected], log.out.logs.map { |line| JSON.parse(line)['message'] })
+  end
+
   def test_disable_events_forgets_only_finished_threads
     log = Fluent::Log.new(ServerEngine::DaemonLogger.new(@log_device))
     running = Thread.new { sleep }

@@ -17,6 +17,7 @@
 require 'forwardable'
 require 'logger'
 require 'fluent/platform'
+require 'fluent/json_generator'
 
 module Fluent
   class Log
@@ -224,7 +225,7 @@ module Fluent
           if wid = get_worker_id(type)
             r['worker_id'] = wid
           end
-          JSON.generate(r)
+          JSONGenerator.generate(r)
         }
       end
 
@@ -559,7 +560,7 @@ module Fluent
           Thread.current[:last_repeated_stacktrace] = CachedLog.new(backtrace, time) if @suppress_repeated_stacktrace
         end
 
-        puts JSON.generate(r)
+        puts JSONGenerator.generate(r)
       end
 
       nil
@@ -616,6 +617,8 @@ module Fluent
           record['worker_id'] = wid
         end
         record['message'] = message.dup
+        # Outputs can make JSON from a log event, and JSON.generate rejects strings that are not valid UTF-8.
+        record = JSONGenerator.to_utf8(record) rescue record
         @engine.push_log_event("#{LOG_EVENT_TAG_PREFIX}.#{level}", Fluent::EventTime.from_time(time), record)
       end
 

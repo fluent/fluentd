@@ -16,6 +16,7 @@
 
 require 'fluent/plugin/formatter'
 require 'fluent/oj_options'
+require 'fluent/json_generator'
 
 module Fluent
   module Plugin
@@ -35,10 +36,10 @@ module Fluent
             @dump_proc = Oj.method(:dump)
           else
             log.info "Oj isn't installed, fallback to JSON as json parser"
-            @dump_proc = JSON.method(:generate)
+            @dump_proc = JSONGenerator.method(:generate)
           end
         else
-          @dump_proc = JSON.method(:generate)
+          @dump_proc = JSONGenerator.method(:generate)
         end
 
         # format json is used on various highload environment, so re-define method to skip if check

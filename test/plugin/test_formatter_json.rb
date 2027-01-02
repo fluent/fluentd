@@ -58,4 +58,22 @@ class JsonFormatterTest < ::Test::Unit::TestCase
 
     assert_equal("#{JSON.generate(record)}#{@default_newline}", formatted)
   end
+
+  data(
+    'binary' => ["\u3042".b, "\u3042"],
+    'invalid UTF-8' => ["a\xEDb", "a\uFFFDb"],
+  )
+  def test_format_string_that_json_rejects(data)
+    value, expected = data
+    d = create_driver('json_parser' => 'json')
+
+    assert_equal(%Q({"message":"#{expected}"}#{@default_newline}), d.instance.format(tag, @time, {'message' => value}))
+  end
+
+  def test_format_string_that_json_rejects_without_oj
+    stub(Fluent::OjOptions).available? { false }
+    d = create_driver
+
+    assert_equal(%Q({"message":"a\uFFFDb"}#{@default_newline}), d.instance.format(tag, @time, {'message' => "a\xEDb"}))
+  end
 end

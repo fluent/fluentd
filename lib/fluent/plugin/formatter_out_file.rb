@@ -16,7 +16,7 @@
 
 require 'fluent/plugin/formatter'
 require 'fluent/time'
-require 'json'
+require 'fluent/json_generator'
 
 module Fluent
   module Plugin
@@ -43,7 +43,7 @@ module Fluent
       end
 
       def format(tag, time, record)
-        json_str = JSON.generate(record)
+        json_str = JSONGenerator.generate(record)
         time_str = @output_time ? "#{@timef.format(time)}#{@delimiter}" : ''
         tag_str = @output_tag ? "#{tag}#{@delimiter}" : ''
         "#{time_str}#{tag_str}#{json_str}#{@newline}"
